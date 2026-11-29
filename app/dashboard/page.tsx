@@ -1028,6 +1028,14 @@ export default function StudentDashboard() {
             </button>
 
             <button
+              onClick={() => router.push('/wheel')}
+              className="px-3.5 py-2 bg-pink-100 hover:bg-pink-200 text-pink-700 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1 shadow-xs"
+            >
+              <span>🎡</span>
+              <span className="hidden sm:inline">วงล้อสุ่มเพื่อน</span>
+            </button>
+
+            <button
               onClick={() => router.push('/mailbox')}
               className="relative px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1"
             >
