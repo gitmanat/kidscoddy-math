@@ -999,6 +999,12 @@ export default function StudentDashboard() {
                 >
                   ✉️ ส่งจดหมาย
                 </button>
+                <button
+                  onClick={() => router.push('/admin/monster')}
+                  className="px-3.5 py-2 bg-orange-100 hover:bg-orange-200 text-orange-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
+                >
+                  👹 ตั้งค่าเกมอสูร
+                </button>
 
                 <button
                   onClick={() => router.push('/admin/sos')}
@@ -1033,6 +1039,14 @@ export default function StudentDashboard() {
             >
               <span>🎡</span>
               <span className="hidden sm:inline">วงล้อสุ่มเพื่อน</span>
+            </button>
+
+            <button
+              onClick={() => router.push('/monster')}
+              className="px-3.5 py-2 bg-orange-100 hover:bg-orange-200 text-orange-700 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1 shadow-xs"
+            >
+              <span>👹</span>
+              <span className="hidden sm:inline">ปราบอสูรเลข</span>
             </button>
 
             <button
@@ -1256,6 +1270,32 @@ export default function StudentDashboard() {
 
           <div className="px-6 py-3 bg-white text-rose-600 font-black text-xs rounded-2xl shadow-md hover:bg-rose-50 transition relative z-10 shrink-0">
             ลุยภารกิจเลย →
+          </div>
+        </div>
+
+        {/* เล่นเกมส์ รับของรางวัล */}
+        <div
+          onClick={() => router.push('/monster')}
+          className="bg-gradient-to-r from-orange-500 via-amber-500 to-yellow-500 rounded-3xl p-6 text-white shadow-xl cursor-pointer hover:scale-[1.01] transition transform flex flex-col md:flex-row justify-between items-center gap-4 relative overflow-hidden"
+        >
+          <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-white/10 skew-x-12 pointer-events-none" />
+
+          <div className="flex items-center space-x-4 relative z-10">
+            <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-3xl shadow-inner shrink-0">
+              👹
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 bg-white text-orange-700 text-[10px] font-black rounded-full">🎮 เกมใหม่</span>
+                <span className="text-xs text-amber-50 font-bold">ชนะอสูร รับ Coins & XP!</span>
+              </div>
+              <h3 className="text-lg md:text-xl font-black mt-1">เล่นเกมส์ รับของรางวัล</h3>
+              <p className="text-xs text-amber-50">ปราบอสูรเลขคณิต ตอบให้ไวและแม่น ฟันอสูรให้ล้ม แล้วเก็บรางวัลกลับบ้านเลย!</p>
+            </div>
+          </div>
+
+          <div className="px-6 py-3 bg-white text-orange-600 font-black text-xs rounded-2xl shadow-md hover:bg-orange-50 transition relative z-10 shrink-0">
+            เข้าสู่สนามประลอง →
           </div>
         </div>
 
@@ -1735,7 +1775,7 @@ export default function StudentDashboard() {
                 <div className="text-7xl animate-bounce">🎁</div>
                 <h3 className="text-xl font-black text-gray-800">ขยันมาก! ครบ {streakInfo.days_per_reward} วันแล้ว</h3>
                 <p className="text-sm font-bold text-amber-700">
-                  มีกล่องของขวัญรอคุณอยู่ รับรางวัล {streakInfo.reward_coins} 🪙 และ {streakInfo.reward_xp ?? 0} ✨ XP
+                  มีกล่องของขวัญรอคุณอยู่ รับรางวัล {streakInfo.reward_coins} <CoinIcon className="w-4 h-4 inline-block align-text-bottom" /> และ {streakInfo.reward_xp ?? 0} ✨ XP
                 </p>
                 {giftError && <p className="text-xs font-bold text-rose-600">{giftError}</p>}
                 <button
@@ -1759,7 +1799,7 @@ export default function StudentDashboard() {
               <>
                 <div className="text-7xl">🎉</div>
                 <h3 className="text-xl font-black text-gray-800">ได้รับรางวัลแล้ว!</h3>
-                <p className="text-3xl font-black text-amber-600">+{giftResult.coins} 🪙</p>
+                <p className="text-3xl font-black text-amber-600">+{giftResult.coins} <CoinIcon className="w-7 h-7 inline-block align-text-bottom" /></p>
                 <p className="text-2xl font-black text-purple-600">+{giftResult.xp} ✨ XP</p>
                 {streakInfo.pending > 0 && (
                   <p className="text-xs font-bold text-purple-600">ยังมีกล่องของขวัญรออีก {streakInfo.pending} กล่อง!</p>
@@ -1886,7 +1926,7 @@ export default function StudentDashboard() {
             {streakInfo && (
               <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-bold text-amber-800 flex items-center justify-between gap-2">
                 <span>
-                  สะสมแล้ว {streakInfo.streak_days} วัน • ครบทุก {streakInfo.days_per_reward} วัน ได้ {streakInfo.reward_coins} 🪙 + {streakInfo.reward_xp ?? 0} ✨
+                  สะสมแล้ว {streakInfo.streak_days} วัน • ครบทุก {streakInfo.days_per_reward} วัน ได้ {streakInfo.reward_coins} <CoinIcon className="w-3.5 h-3.5 inline-block align-text-bottom" /> + {streakInfo.reward_xp ?? 0} ✨
                 </span>
                 {streakInfo.pending > 0 && (
                   <button
@@ -1918,7 +1958,7 @@ export default function StudentDashboard() {
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-sm font-black text-amber-600">+{h.coins} 🪙</p>
+                      <p className="text-sm font-black text-amber-600">+{h.coins} <CoinIcon className="w-4 h-4 inline-block align-text-bottom" /></p>
                       <p className="text-xs font-black text-purple-600">+{h.xp} ✨</p>
                     </div>
                   </div>
