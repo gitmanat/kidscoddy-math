@@ -7,12 +7,25 @@ import { supabase } from '@/lib/supabase'
 // 💬 ตัวช่วยกลางของระบบแชทครู-นักเรียน
 // =====================================================================
 
+export type ProblemMeta = {
+  sos_id: string
+  set_id: string
+  problem_id: string
+  problem_no?: number | null
+  set_title?: string | null
+  question_text?: string | null
+}
+
 export type ChatMsg = {
   id: string
   sender_id: string
   sender_role: 'student' | 'admin'
   body: string
   created_at: string
+  kind?: 'text' | 'problem'
+  meta?: ProblemMeta | null
+  sos_status?: 'pending' | 'resolved' | null // เฉพาะการ์ดโจทย์
+  resolved_sos_ids?: string[] // มากับข้อความที่ครูส่ง: เคส SOS ที่ถูกปิดอัตโนมัติ
 }
 
 export type PresenceUser = {
@@ -55,6 +68,11 @@ export const chatErrorText = (code?: string) => {
       return 'ข้อความยาวเกินไป ลองแบ่งส่งเป็นหลายข้อความนะ ✂️'
     case 'empty':
       return 'พิมพ์ข้อความก่อนนะ'
+    case 'already_pending':
+      return 'ข้อนี้ส่งให้ครูแล้ว ครูกำลังจะมาดูนะ 💛'
+    case 'no_problem':
+    case 'students_only':
+      return 'ส่งโจทย์ข้อนี้ให้ครูไม่ได้ ลองรีเฟรชหน้านี้แล้วส่งใหม่นะ'
     default:
       return 'ส่งไม่สำเร็จ ลองใหม่อีกครั้งนะ'
   }
@@ -67,6 +85,14 @@ export const mergeMessages = (prev: ChatMsg[], incoming: ChatMsg[]) => {
   incoming.forEach((m) => map.set(m.id, m))
   return Array.from(map.values()).sort(
     (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+  )
+}
+
+// ครูตอบแล้ว → การ์ดโจทย์ที่ถูกปิดอัตโนมัติเปลี่ยนเป็น "ตอบแล้ว" ทันที
+export const applyResolvedSos = (prev: ChatMsg[], ids?: string[]) => {
+  if (!ids || ids.length === 0) return prev
+  return prev.map((m) =>
+    m.kind === 'problem' && m.meta?.sos_id && ids.includes(String(m.meta.sos_id)) ? { ...m, sos_status: 'resolved' as const } : m
   )
 }
 

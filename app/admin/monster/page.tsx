@@ -271,6 +271,15 @@ export default function AdminMonsterPage() {
   const [stageDrafts, setStageDrafts] = useState<StageDraft[]>([])
   const [topicDrafts, setTopicDrafts] = useState<Record<string, { enabled: boolean; levels: Record<string, Record<string, string>> }>>({})
   const [settings, setSettings] = useState({ daily_coin_cap: '30', xp_full_runs: '5', xp_decay_percent: '50' })
+  const [mp, setMp] = useState({
+    mp_enabled: true,
+    mp_max_players: '60',
+    versus_first_percent: '100',
+    versus_podium_percent: '75',
+    versus_part_percent: '50',
+    coop_reward_percent: '100',
+    coop_min_correct: '1',
+  })
   const [stats, setStats] = useState<any>(null)
   const [samples, setSamples] = useState<Record<string, any[]>>({})
   const [openTopic, setOpenTopic] = useState('')
@@ -341,6 +350,16 @@ export default function AdminMonsterPage() {
         xp_decay_percent: String(cfg.settings.xp_decay_percent),
       })
       if (st?.ok) setStats(st)
+      const cs = cfg.settings || {}
+      setMp({
+        mp_enabled: cs.mp_enabled ?? true,
+        mp_max_players: String(cs.mp_max_players ?? 60),
+        versus_first_percent: String(cs.versus_first_percent ?? 100),
+        versus_podium_percent: String(cs.versus_podium_percent ?? 75),
+        versus_part_percent: String(cs.versus_part_percent ?? 50),
+        coop_reward_percent: String(cs.coop_reward_percent ?? 100),
+        coop_min_correct: String(cs.coop_min_correct ?? 1),
+      })
     } catch (err: any) {
       console.error(err)
       showToast('โหลดไม่สำเร็จ: ' + (err?.message || 'ลองใหม่') + ' (รัน monster_game.sql แล้วหรือยัง?)')
@@ -426,6 +445,24 @@ export default function AdminMonsterPage() {
   const previewTopic = async (t: Topic, lv: number) => {
     const data = await call('prev-' + t.topic + lv, 'admin_preview_monster_question', { p_topic: t.topic, p_level: lv }, '')
     if (data) setSamples((prev) => ({ ...prev, [`${t.topic}-${lv}`]: data.samples }))
+  }
+
+  const saveMp = async () => {
+    const data = await call(
+      'mp',
+      'admin_save_monster_mp_settings',
+      {
+        p_enabled: mp.mp_enabled,
+        p_max_players: Math.round(Number(mp.mp_max_players)),
+        p_first: Math.round(Number(mp.versus_first_percent)),
+        p_podium: Math.round(Number(mp.versus_podium_percent)),
+        p_part: Math.round(Number(mp.versus_part_percent)),
+        p_coop_percent: Math.round(Number(mp.coop_reward_percent)),
+        p_coop_min: Math.round(Number(mp.coop_min_correct)),
+      },
+      '✅ บันทึกการตั้งค่าโหมดหลายคนแล้ว'
+    )
+    if (data) loadAll(admin.id)
   }
 
   const loadUsers = async (d = days) => {
@@ -801,6 +838,41 @@ export default function AdminMonsterPage() {
             <p className="text-[11px] font-bold text-gray-400">
               ถ้าแพ้ด่าน เด็กได้ XP ปลอบใจครึ่งหนึ่งตามสัดส่วนที่ตอบถูก (ไม่ได้เหรียญ) • เวลาเที่ยงคืนตามเวลาไทยเป็นจุดเริ่มวันใหม่
             </p>
+            <div className="border-t border-dashed border-purple-200 pt-4 space-y-3">
+              <h3 className="text-sm font-black text-gray-800">👥 โหมดหลายคน (แข่งกัน / ช่วยกันสู้)</h3>
+              <p className="text-[11px] font-bold text-gray-500">
+                รางวัลคิดเป็นเปอร์เซ็นต์ของรางวัลด่านนั้น (เหรียญและ XP เท่ากัน) ต้องมีผู้เล่นที่ตอบถูกอย่างน้อย 2 คนจึงจะแจกรางวัล และเหรียญยังนับรวมในเพดานต่อวันเดียวกับเกมเดี่ยว
+              </p>
+              <label className="flex items-center gap-2 text-xs font-extrabold text-gray-700 cursor-pointer">
+                <input type="checkbox" checked={mp.mp_enabled} onChange={(e) => setMp((p) => ({ ...p, mp_enabled: e.target.checked }))} className="w-4 h-4 accent-purple-600" />
+                เปิดให้เล่นโหมดหลายคน
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {(
+                  [
+                    ['mp_max_players', 'ผู้เล่นสูงสุดต่อห้อง (2-500)'],
+                    ['versus_first_percent', 'แข่งกัน: อันดับ 1 ได้ (% ของรางวัลด่าน)'],
+                    ['versus_podium_percent', 'แข่งกัน: อันดับ 2-3 ได้ (%)'],
+                    ['versus_part_percent', 'แข่งกัน: อันดับอื่นที่ตอบถูก ≥1 ข้อ ได้ (%)'],
+                    ['coop_reward_percent', 'ช่วยกันสู้ (ชนะ): ทุกคนที่มีส่วนร่วมได้เท่ากัน (%)'],
+                    ['coop_min_correct', 'ช่วยกันสู้: ต้องตอบถูกอย่างน้อยกี่ข้อถึงจะได้รางวัล'],
+                  ] as [keyof typeof mp, string][]
+                ).map(([k, label]) => (
+                  <label key={k} className="space-y-1">
+                    <span className="text-[11px] font-extrabold text-gray-600">{label}</span>
+                    <input type="number" min={0} className={inputCls} value={mp[k] as string} onChange={(e) => setMp((p) => ({ ...p, [k]: e.target.value }))} />
+                  </label>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={saveMp}
+                disabled={busy === 'mp'}
+                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-2xl cursor-pointer"
+              >
+                {busy === 'mp' ? 'กำลังบันทึก...' : '💾 บันทึกการตั้งค่าโหมดหลายคน'}
+              </button>
+            </div>
           </section>
         )}
 

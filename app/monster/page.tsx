@@ -420,6 +420,21 @@ export default function MonsterPage() {
         <main className="max-w-4xl mx-auto px-4 mt-5 space-y-4">
           {error && <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700">{error}</div>}
 
+          {/* โหมดหลายคน */}
+          <div
+            onClick={() => router.push('/monster/multi')}
+            className="rounded-3xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 p-4 text-white shadow-lg cursor-pointer hover:scale-[1.01] transition flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="text-3xl shrink-0">👥</div>
+              <div className="min-w-0">
+                <p className="text-sm font-black">เล่นกับเพื่อน!</p>
+                <p className="text-[11px] font-bold text-purple-100">⚔️ แข่งกัน โจทย์ชุดเดียวกันพร้อมกัน • 🤝 ช่วยกันสู้ อสูรตัวเดียว รางวัลเท่ากันทุกคน</p>
+              </div>
+            </div>
+            <span className="px-4 py-2 rounded-2xl bg-white text-purple-700 text-xs font-black shrink-0">เข้าห้อง →</span>
+          </div>
+
           {/* สถิติของฉัน */}
           {student && (
             <div className="bg-white/95 rounded-3xl border-2 border-purple-200 p-4 flex items-center gap-4">

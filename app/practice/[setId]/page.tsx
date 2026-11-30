@@ -7,6 +7,8 @@ import confetti from 'canvas-confetti'
 import 'katex/dist/katex.min.css'
 import { InlineMath } from 'react-katex'
 import { checkAnswer, answerToTex } from '@/lib/answerMath'
+import SosChatDrawer, { type SosChatDrawerHandle } from '@/components/SosChatDrawer'
+import { useClassroomPresence, getTeacherStatus } from '@/lib/chat'
 
 function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const resolvedParams = use(params)
@@ -21,6 +23,11 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   const [isSosModalOpen, setIsSosModalOpen] = useState(false)
   const [sosMessage, setSosMessage] = useState('')
+  const [sosSending, setSosSending] = useState(false)
+  const [sosError, setSosError] = useState('')
+  const sosChatRef = useRef<SosChatDrawerHandle>(null)
+  const { users: classroomUsers, ready: presenceReady } = useClassroomPresence(student)
+  const teacherStatus = getTeacherStatus(classroomUsers)
 
   // ⌨️ ช่องคำตอบ / แป้นพิมพ์ / การเลื่อนไปข้อถัดไปอัตโนมัติ
   const inputRef = useRef<HTMLInputElement>(null)
@@ -159,46 +166,24 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     setAdvancing(false)
     setCurrentIndex(idx)
   }
-  // 🚨 ฟังก์ชันกดส่ง SOS ขอความช่วยเหลือจากคุณครู
-  const handleSendSOS = async () => {
-    if (!currentProb || !student) return
-    try {
-      const { error } = await supabase.from('student_sos_requests').insert({
-        student_id: student.id,
-        set_id: setId,
-        problem_id: currentProb.id,
-        question_text: currentProb.question_text,
-        status: 'pending'
-      })
-
-      if (error) throw error
-      alert('🚨 ส่งสัญญาณขอความช่วยเหลือไปยังคุณครูเรียบร้อยแล้ว! รอคุณครูมาแนะนำข้อนี้นะครับ')
-    } catch (err) {
-      console.error('Error sending SOS:', err)
-      alert('❌ ไม่สามารถส่งสัญญาณได้ กรุณาลองใหม่อีกครั้ง')
-    }
-  }
-
+  // 🚨 ส่งโจทย์ที่ติดเข้าแชทของครู (เป็นการ์ดโจทย์) + บันทึกลง student_sos_requests ให้เหมือนเดิม
   const handleSendSOSWithNote = async () => {
-    if (!currentProb || !student) return
-    try {
-      const { error } = await supabase.from('student_sos_requests').insert({
-        student_id: student.id,
-        set_id: setId,
-        problem_id: currentProb.id,
-        question_text: currentProb.question_text,
-        student_note: sosMessage.trim() || 'ติดโจทย์ข้อนี้ ไม่แน่ใจวิธีทำ', // บันทึกข้อความที่เด็กพิมพ์
-        status: 'pending'
-      })
-
-      if (error) throw error
-      alert('🚨 ส่งสัญญาณขอความช่วยเหลือและข้อความถึงคุณครูเรียบร้อยแล้วครับ!')
-      setIsSosModalOpen(false)
-      setSosMessage('')
-    } catch (err) {
-      console.error('Error sending SOS:', err)
-      alert('❌ ไม่สามารถส่งสัญญาณได้ กรุณาลองใหม่อีกครั้ง')
+    if (!currentProb || !student || sosSending) return
+    setSosSending(true)
+    setSosError('')
+    const res = await sosChatRef.current?.sendSos({
+      setId,
+      problemId: String(currentProb.id),
+      problemNo: currentIndex + 1,
+      note: sosMessage,
+    })
+    setSosSending(false)
+    if (!res?.ok) {
+      setSosError(res?.errorText || 'ส่งไม่สำเร็จ ลองใหม่อีกครั้งนะ')
+      return
     }
+    setIsSosModalOpen(false) // ลิ้นชักแชทจะเด้งขึ้นมาให้เด็กเห็นว่าส่งถึงครูแล้ว
+    setSosMessage('')
   }
 
 
@@ -943,6 +928,29 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 className="w-full p-4 rounded-2xl border border-gray-200 text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-500 bg-gray-50"
               />
 
+              <div
+                className={`px-4 py-2.5 rounded-2xl text-xs font-bold border ${
+                  !presenceReady
+                    ? 'bg-gray-50 border-gray-200 text-gray-500'
+                    : teacherStatus === 'online'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : teacherStatus === 'busy'
+                        ? 'bg-amber-50 border-amber-200 text-amber-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                {!presenceReady
+                  ? 'กำลังเช็คว่าครูอยู่ไหม...'
+                  : teacherStatus === 'online'
+                    ? '🟢 ครูออนไลน์อยู่ ส่งแล้วรอแป๊บเดียวนะ'
+                    : teacherStatus === 'busy'
+                      ? '🟡 ครูกำลังตรวจงาน อาจตอบช้านิดนึง ทำข้อต่อไปก่อนได้เลย'
+                      : '⚪ ครูไม่อยู่ตอนนี้ ครูจะตอบเมื่อกลับมา แล้วหนูจะเห็นเลขแจ้งเตือนที่ปุ่ม 💬'}
+              </div>
+              {sosError && (
+                <div className="px-4 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">{sosError}</div>
+              )}
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
@@ -954,15 +962,17 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 <button
                   type="button"
                   onClick={handleSendSOSWithNote}
-                  className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold rounded-2xl shadow-md transition cursor-pointer"
+                  disabled={sosSending}
+                  className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-extrabold rounded-2xl shadow-md transition cursor-pointer"
                 >
-                  🚨 ส่งสัญญาณ SOS
+                  {sosSending ? 'กำลังส่ง...' : '🚨 ส่งให้ครู'}
                 </button>
               </div>
             </div>
           </div>
         )}
       </main>
+      <SosChatDrawer ref={sosChatRef} me={student} teacherStatus={teacherStatus} teacherReady={presenceReady} />
     </div>
   )
 }

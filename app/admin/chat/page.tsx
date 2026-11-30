@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase'
 import {
   ADMIN_INBOX_TOPIC,
   TEACHER_QUICK_REPLIES,
+  applyResolvedSos,
   chatErrorText,
   mergeMessages,
   playDing,
@@ -16,7 +17,13 @@ import {
 import { ChatStyles, MathPad, MessageBubble, TypingDots } from '@/components/ChatParts'
 
 type StudentRow = { id: string; display_name: string; group_name: string | null; last_seen_at: string | null }
-type Thread = { student_id: string; unread_teacher: number; last_message_preview: string | null; last_message_at: string | null }
+type Thread = {
+  student_id: string
+  unread_teacher: number
+  last_message_preview: string | null
+  last_message_at: string | null
+  sos_pending: number
+}
 
 const ONLINE_WINDOW_MS = 3 * 60 * 1000 // ตรงกับ Dashboard: heartbeat ภายใน 3 นาที = ออนไลน์
 
@@ -28,7 +35,7 @@ export default function AdminChatPage() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [roomKey, setRoomKey] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMsg[]>([])
-  const [filter, setFilter] = useState<'all' | 'unread' | 'online'>('all')
+  const [filter, setFilter] = useState<'all' | 'sos' | 'unread' | 'online'>('all')
   const [search, setSearch] = useState('')
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
@@ -112,7 +119,9 @@ export default function AdminChatPage() {
     setNow(Date.now())
     refreshStudents()
     refreshInbox(me.id)
-    const sid = new URLSearchParams(window.location.search).get('student')
+    const qs = new URLSearchParams(window.location.search)
+    if (qs.get('filter') === 'sos') setFilter('sos')
+    const sid = qs.get('student')
     if (sid) openChat(sid)
     const t = setInterval(() => {
       setNow(Date.now())
@@ -142,7 +151,7 @@ export default function AdminChatPage() {
     const sid = activeId
     const ch = supabase.channel(roomTopic(roomKey))
     ch.on('broadcast', { event: 'msg' }, ({ payload }: any) => {
-      setMessages((prev) => mergeMessages(prev, [payload as ChatMsg]))
+      setMessages((prev) => applyResolvedSos(mergeMessages(prev, [payload as ChatMsg]), payload?.resolved_sos_ids))
       if (payload?.sender_role === 'student') {
         setStudentTyping(false)
         playDing()
@@ -196,10 +205,26 @@ export default function AdminChatPage() {
       setNotice(chatErrorText(data?.error))
       return
     }
-    setMessages((prev) => mergeMessages(prev, [data.message]))
+    setMessages((prev) => applyResolvedSos(mergeMessages(prev, [data.message]), data.resolved_sos_ids))
     if (raw === text) setText('')
     setShowPad(false)
-    roomChRef.current?.send({ type: 'broadcast', event: 'msg', payload: data.message })
+    roomChRef.current?.send({
+      type: 'broadcast',
+      event: 'msg',
+      payload: { ...data.message, resolved_sos_ids: data.resolved_sos_ids },
+    })
+    refreshInbox(me.id)
+  }
+
+  // ปิดเคส SOS เอง (ช่วยแล้วโดยไม่ได้พิมพ์ตอบ)
+  const resolveSos = async (sosId: string) => {
+    if (!me) return
+    const { data, error } = await supabase.rpc('chat_resolve_sos', { p_admin_id: me.id, p_sos_id: sosId })
+    if (error || !data || data.error) {
+      setNotice('ปิดเคสไม่สำเร็จ ลองใหม่อีกครั้ง')
+      return
+    }
+    setMessages((prev) => applyResolvedSos(prev, [sosId]))
     refreshInbox(me.id)
   }
 
@@ -222,6 +247,7 @@ export default function AdminChatPage() {
         const seen = s.last_seen_at ? new Date(s.last_seen_at).getTime() : 0
         return {
           ...s,
+          sos: th?.sos_pending || 0,
           unread: s.id === activeId ? 0 : th?.unread_teacher || 0,
           preview: th?.last_message_preview || '',
           lastAt: th?.last_message_at || '',
@@ -229,9 +255,12 @@ export default function AdminChatPage() {
         }
       })
       .filter((r) => (q ? (r.display_name || '').toLowerCase().includes(q) : true))
-      .filter((r) => (filter === 'unread' ? r.unread > 0 : filter === 'online' ? r.online : true))
+      .filter((r) =>
+        filter === 'sos' ? r.sos > 0 : filter === 'unread' ? r.unread > 0 : filter === 'online' ? r.online : true
+      )
       .sort(
         (a, b) =>
+          Number(b.sos > 0) - Number(a.sos > 0) ||
           Number(b.unread > 0) - Number(a.unread > 0) ||
           Number(b.online) - Number(a.online) ||
           b.lastAt.localeCompare(a.lastAt) ||
@@ -243,6 +272,7 @@ export default function AdminChatPage() {
     () => Object.values(threads).reduce((n, t) => n + (t.student_id === activeId ? 0 : t.unread_teacher || 0), 0),
     [threads, activeId]
   )
+  const totalSos = useMemo(() => Object.values(threads).reduce((n, t) => n + (t.sos_pending || 0), 0), [threads])
   const onlineCount = presence.filter((u) => u.role === 'student').length
   const active = students.find((s) => s.id === activeId)
   const activeSeen = active?.last_seen_at ? new Date(active.last_seen_at).getTime() : 0
@@ -270,7 +300,10 @@ export default function AdminChatPage() {
             </div>
             <div>
               <h1 className="font-extrabold text-gray-800 text-base">ห้องแชทครู</h1>
-              <p className="text-xs font-bold text-emerald-600">🟢 นักเรียนออนไลน์ {onlineCount} คน</p>
+              <p className="text-xs font-bold text-emerald-600">
+                🟢 นักเรียนออนไลน์ {onlineCount} คน
+                {totalSos > 0 && <span className="ml-2 text-rose-600">🚨 SOS รอ {totalSos} เคส</span>}
+              </p>
             </div>
           </div>
 
@@ -321,6 +354,9 @@ export default function AdminChatPage() {
               <button type="button" className={chipClass(filter === 'all')} onClick={() => setFilter('all')}>
                 ทั้งหมด
               </button>
+              <button type="button" className={chipClass(filter === 'sos')} onClick={() => setFilter('sos')}>
+                🚨 SOS{totalSos > 0 ? ` (${totalSos})` : ''}
+              </button>
               <button type="button" className={chipClass(filter === 'unread')} onClick={() => setFilter('unread')}>
                 💌 ยังไม่ตอบ{totalUnread > 0 ? ` (${totalUnread})` : ''}
               </button>
@@ -362,6 +398,11 @@ export default function AdminChatPage() {
                       {r.preview || (r.online ? 'ออนไลน์อยู่ ทักได้เลย' : 'ยังไม่เคยคุยกัน')}
                     </p>
                   </div>
+                  {r.sos > 0 && (
+                    <span className="px-2 h-6 bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-black rounded-full flex items-center justify-center shrink-0 animate-pulse">
+                      🚨 SOS
+                    </span>
+                  )}
                   {r.unread > 0 && (
                     <span className="min-w-6 h-6 px-1.5 bg-rose-500 text-white text-[11px] font-black rounded-full flex items-center justify-center shrink-0">
                       {r.unread}
@@ -409,7 +450,13 @@ export default function AdminChatPage() {
                     </p>
                   )}
                   {messages.map((m) => (
-                    <MessageBubble key={m.id} msg={m} isMine={m.sender_role === 'admin'} studentName={active.display_name} />
+                    <MessageBubble
+                      key={m.id}
+                      msg={m}
+                      isMine={m.sender_role === 'admin'}
+                      studentName={active.display_name}
+                      onResolveSos={resolveSos}
+                    />
                   ))}
                   {studentTyping && <TypingDots who={active.display_name} />}
                   <div ref={endRef} />

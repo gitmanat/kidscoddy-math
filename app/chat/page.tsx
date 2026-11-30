@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase'
 import {
   ADMIN_INBOX_TOPIC,
   STUDENT_QUICK_REPLIES,
+  applyResolvedSos,
   chatErrorText,
   getTeacherStatus,
   mergeMessages,
@@ -103,7 +104,7 @@ export default function StudentChatPage() {
     if (!roomKey || !me?.id) return
     const ch = supabase.channel(roomTopic(roomKey))
     ch.on('broadcast', { event: 'msg' }, ({ payload }: any) => {
-      setMessages((prev) => mergeMessages(prev, [payload as ChatMsg]))
+      setMessages((prev) => applyResolvedSos(mergeMessages(prev, [payload as ChatMsg]), payload?.resolved_sos_ids))
       if (payload?.sender_role === 'admin') {
         setTeacherTyping(false)
         playDing()

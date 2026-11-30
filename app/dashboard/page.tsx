@@ -1013,7 +1013,8 @@ export default function StudentDashboard() {
                 </button>
 
                 <button
-                  onClick={() => router.push('/admin/sos')}
+                  //onClick={() => router.push('/admin/sos')}
+                  onClick={() => router.push('/admin/chat?filter=sos')}
                   className={`relative px-3.5 py-2 text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm flex items-center gap-1.5 ${
                     sosPendingCount > 0
                       ? 'bg-rose-500 hover:bg-rose-600 text-white animate-pulse'

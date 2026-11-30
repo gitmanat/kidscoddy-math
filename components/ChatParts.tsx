@@ -1,6 +1,8 @@
 'use client'
 
-import type { ChatMsg } from '@/lib/chat'
+import 'katex/dist/katex.min.css'
+import { InlineMath } from 'react-katex'
+import type { ChatMsg, ProblemMeta } from '@/lib/chat'
 
 // อนิเมชันเด้งของบับเบิล (เคารพผู้ใช้ที่ปิดแอนิเมชันในเครื่อง)
 export function ChatStyles() {
@@ -17,7 +19,91 @@ const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.'
 
 // ข้อความครู = กรอบทอง / ข้อความเด็ก = ม่วง  (ตำแหน่งซ้าย-ขวา ขึ้นกับว่าใครเป็นคนดูอยู่)
-export function MessageBubble({ msg, isMine, studentName }: { msg: ChatMsg; isMine: boolean; studentName?: string }) {
+// แสดงข้อความที่มีสูตร LaTeX คั่นด้วย $...$ (รูปแบบเดียวกับหน้าโจทย์และ /admin/sos)
+function MathText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split('$').map((part, i) =>
+        i % 2 === 1 ? <InlineMath key={i} math={part} /> : <span key={i}>{part}</span>
+      )}
+    </>
+  )
+}
+
+// 🚨 การ์ดโจทย์ที่เด็กติด: เห็นโจทย์ + ข้อความของเด็ก + สถานะ (รอครูตอบ / ครูตอบแล้ว)
+function ProblemCard({
+  msg,
+  isMine,
+  studentName,
+  onResolveSos,
+}: {
+  msg: ChatMsg
+  isMine: boolean
+  studentName?: string
+  onResolveSos?: (sosId: string) => void
+}) {
+  const meta = (msg.meta || {}) as Partial<ProblemMeta>
+  const resolved = msg.sos_status === 'resolved'
+  return (
+    <div className={`kc-pop flex ${isMine ? 'justify-end' : 'justify-start'}`}>
+      <div className="w-full max-w-[92%] sm:max-w-[78%]">
+        <div
+          className={`rounded-3xl border-2 overflow-hidden shadow-sm ${
+            resolved ? 'border-emerald-300 bg-emerald-50/50' : 'border-rose-300 bg-rose-50/60'
+          }`}
+        >
+          <div
+            className={`px-4 py-2 flex items-center justify-between gap-2 text-xs font-black ${
+              resolved ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+            }`}
+          >
+            <span className="min-w-0 truncate">
+              🚨 ติดโจทย์{meta.problem_no ? ` ข้อ ${meta.problem_no}` : ''}
+              {meta.set_title ? ` • ${meta.set_title}` : ''}
+            </span>
+            <span className="shrink-0">{resolved ? '✅ ครูตอบแล้ว' : '⏳ รอครูตอบ'}</span>
+          </div>
+          <div className="px-4 py-3 space-y-2">
+            <div className="text-xs font-semibold text-gray-700 bg-white rounded-2xl border border-indigo-100 p-3 break-words">
+              <MathText text={meta.question_text || 'ไม่พบข้อความโจทย์'} />
+            </div>
+            {msg.body && (
+              <div className="text-sm font-bold text-gray-800 whitespace-pre-wrap break-words">💬 {msg.body}</div>
+            )}
+            {!resolved && onResolveSos && meta.sos_id && (
+              <button
+                type="button"
+                onClick={() => onResolveSos(String(meta.sos_id))}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer"
+              >
+                ✓ ปิดเคสเอง (ไม่ต้องพิมพ์ตอบ)
+              </button>
+            )}
+          </div>
+        </div>
+        <span className="text-[10px] text-gray-400 mt-1 px-1 block">
+          {!isMine && (studentName ? `${studentName} • ` : '')}
+          {timeOf(msg.created_at)}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+export function MessageBubble({
+  msg,
+  isMine,
+  studentName,
+  onResolveSos,
+}: {
+  msg: ChatMsg
+  isMine: boolean
+  studentName?: string
+  onResolveSos?: (sosId: string) => void
+}) {
+  if (msg.kind === 'problem') {
+    return <ProblemCard msg={msg} isMine={isMine} studentName={studentName} onResolveSos={onResolveSos} />
+  }
   const fromTeacher = msg.sender_role === 'admin'
   return (
     <div className={`kc-pop flex ${isMine ? 'justify-end' : 'justify-start'}`}>
