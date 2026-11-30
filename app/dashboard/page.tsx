@@ -9,6 +9,8 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { CoinIcon } from '@/components/CoinIcon'
 import AssignDateField from '@/components/AssignDateField'
+import TeacherChatCard from '@/components/TeacherChatCard'
+import { useChatBadge, useClassroomPresence, getTeacherStatus } from '@/lib/chat'
 
 // =====================================================================
 // 🏯 ฉายาตามเลเวล 1-100 แนวนิยายกำลังภายในจีน (ฝึกบำเพ็ญสู่เซียน)
@@ -483,6 +485,10 @@ export default function StudentDashboard() {
   const [showHistory, setShowHistory] = useState(false)
   const [showLevels, setShowLevels] = useState(false)
   const [xpBreakdown, setXpBreakdown] = useState<Record<string, any>>({})
+  const { users: classroomUsers } = useClassroomPresence(student)
+  const { unread: chatUnread } = useChatBadge(student)
+  const teacherStatus = getTeacherStatus(classroomUsers)
+  const onlineStudentCount = classroomUsers.filter((u) => u.role === 'student').length
   // 0 = ยังไม่ได้อ่านเวลา (อ่านใน useEffect เพื่อไม่ให้ Date.now() ถูกคำนวณตอน prerender)
   const [nowTick, setNowTick] = useState(0)
   const currentLevelRowRef = useRef<HTMLDivElement | null>(null)
@@ -1063,6 +1069,19 @@ export default function StudentDashboard() {
             </button>
 
             <button
+              onClick={() => router.push(isAdmin ? '/admin/chat' : '/chat')}
+              className="relative px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1"
+            >
+              <span>💬</span>
+              <span className="hidden sm:inline">{isAdmin ? 'แชทนักเรียน' : 'คุยกับครู'}</span>
+              {chatUnread > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow animate-bounce">
+                  {chatUnread}
+                </span>
+              )}
+            </button>
+
+            <button
               onClick={() => router.push('/shop')}
               className="px-3.5 py-2 bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1"
             >
@@ -1244,6 +1263,14 @@ export default function StudentDashboard() {
             </button>
           </div>
         </div>
+
+        <TeacherChatCard
+          isAdmin={isAdmin}
+          status={teacherStatus}
+          onlineStudents={onlineStudentCount}
+          unread={chatUnread}
+          onOpen={() => router.push(isAdmin ? '/admin/chat' : '/chat')}
+        />
 
         {/* ภารกิจพิเศษ */}
         <div
@@ -1694,6 +1721,12 @@ export default function StudentDashboard() {
                           <span className={`inline-block w-2 h-2 rounded-full ${presence.online ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300'}`} />
                           {presence.label}
                         </p>
+                        {isAdmin && !isMe && (
+                          <button type="button" onClick={() => router.push(`/admin/chat?student=${item.id}`)}
+                            className="mt-1 px-2.5 py-0.5 rounded-full bg-indigo-100 hover:bg-indigo-200 text-indigo-700 text-[10px] font-black cursor-pointer">
+                            💬 ทัก
+                          </button>
+                        )}
                       </div>
                     </div>
 
