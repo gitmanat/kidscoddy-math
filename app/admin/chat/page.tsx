@@ -14,7 +14,8 @@ import {
   useClassroomPresence,
   type ChatMsg,
 } from '@/lib/chat'
-import { ChatStyles, MathPad, MessageBubble, TypingDots } from '@/components/ChatParts'
+import { ChatStyles, MathPad, MathText, MessageBubble, TypingDots } from '@/components/ChatParts'
+import { isStuck, minutesText, useStudentActivity } from '@/lib/activity'
 
 type StudentRow = { id: string; display_name: string; group_name: string | null; last_seen_at: string | null }
 type Thread = {
@@ -35,7 +36,8 @@ export default function AdminChatPage() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [roomKey, setRoomKey] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMsg[]>([])
-  const [filter, setFilter] = useState<'all' | 'sos' | 'unread' | 'online'>('all')
+  const [filter, setFilter] = useState<'all' | 'sos' | 'unread' | 'doing' | 'online'>('all')
+  const [showProblem, setShowProblem] = useState(false)
   const [search, setSearch] = useState('')
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
@@ -53,6 +55,7 @@ export default function AdminChatPage() {
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   const { users: presence, myStatus, setMyStatus } = useClassroomPresence(me)
+  const activity = useStudentActivity(me?.id) // ใครกำลังทำข้อไหน (ดึงทุก 10 วินาที)
 
   // ---------- ตรวจสิทธิ์: เฉพาะแอดมิน ----------
   useEffect(() => {
@@ -98,6 +101,7 @@ export default function AdminChatPage() {
       setRoomKey(null)
       setStudentTyping(false)
       setShowPad(false)
+      setShowProblem(false)
 
       const { data } = await supabase.rpc('chat_open', { p_user_id: me.id, p_student_id: studentId })
       if (activeIdRef.current !== studentId) return // เปลี่ยนไปเปิดคนอื่นแล้ว
@@ -245,36 +249,59 @@ export default function AdminChatPage() {
       .map((s) => {
         const th = threads[s.id]
         const seen = s.last_seen_at ? new Date(s.last_seen_at).getTime() : 0
+        const act = activity[s.id] || null
         return {
           ...s,
           sos: th?.sos_pending || 0,
           unread: s.id === activeId ? 0 : th?.unread_teacher || 0,
           preview: th?.last_message_preview || '',
           lastAt: th?.last_message_at || '',
-          online: onlineIds.has(s.id) || (!!now && !!seen && now - seen < ONLINE_WINDOW_MS),
+          act,
+          stuck: !!act && isStuck(act),
+          online: onlineIds.has(s.id) || !!act || (!!now && !!seen && now - seen < ONLINE_WINDOW_MS),
         }
       })
       .filter((r) => (q ? (r.display_name || '').toLowerCase().includes(q) : true))
       .filter((r) =>
-        filter === 'sos' ? r.sos > 0 : filter === 'unread' ? r.unread > 0 : filter === 'online' ? r.online : true
+        filter === 'sos'
+          ? r.sos > 0
+          : filter === 'unread'
+            ? r.unread > 0
+            : filter === 'doing'
+              ? !!r.act
+              : filter === 'online'
+                ? r.online
+                : true
       )
       .sort(
         (a, b) =>
           Number(b.sos > 0) - Number(a.sos > 0) ||
           Number(b.unread > 0) - Number(a.unread > 0) ||
+          Number(b.stuck) - Number(a.stuck) ||
           Number(b.online) - Number(a.online) ||
           b.lastAt.localeCompare(a.lastAt) ||
           (a.display_name || '').localeCompare(b.display_name || '', 'th')
       )
-  }, [students, threads, activeId, search, filter, presence, now])
+  }, [students, threads, activeId, search, filter, presence, now, activity])
 
   const totalUnread = useMemo(
     () => Object.values(threads).reduce((n, t) => n + (t.student_id === activeId ? 0 : t.unread_teacher || 0), 0),
     [threads, activeId]
   )
   const totalSos = useMemo(() => Object.values(threads).reduce((n, t) => n + (t.sos_pending || 0), 0), [threads])
+  const doingCount = Object.keys(activity).length
+  const stuckCount = Object.values(activity).filter(isStuck).length
   const onlineCount = presence.filter((u) => u.role === 'student').length
   const active = students.find((s) => s.id === activeId)
+  const activeAct = activeId ? activity[activeId] || null : null
+  const activeStuck = !!activeAct && isStuck(activeAct)
+
+  // ทักเรื่องข้อที่เด็กกำลังทำ (เติมข้อความให้ในช่องพิมพ์ ครูกดส่งเอง)
+  const nudge = () => {
+    if (!activeAct) return
+    setText(`ข้อ ${activeAct.problem_no} เป็นยังไงบ้าง ติดตรงไหนไหม? ครูช่วยได้นะ 😊`)
+    inputRef.current?.focus()
+  }
   const activeSeen = active?.last_seen_at ? new Date(active.last_seen_at).getTime() : 0
   const activeOnline =
     !!activeId && (presence.some((u) => u.id === activeId) || (!!now && !!activeSeen && now - activeSeen < ONLINE_WINDOW_MS))
@@ -303,6 +330,7 @@ export default function AdminChatPage() {
               <p className="text-xs font-bold text-emerald-600">
                 🟢 นักเรียนออนไลน์ {onlineCount} คน
                 {totalSos > 0 && <span className="ml-2 text-rose-600">🚨 SOS รอ {totalSos} เคส</span>}
+                {stuckCount > 0 && <span className="ml-2 text-amber-600">😵 น่าจะติด {stuckCount} คน</span>}
               </p>
             </div>
           </div>
@@ -350,7 +378,7 @@ export default function AdminChatPage() {
               placeholder="🔎 ค้นหาชื่อนักเรียน"
               className="w-full h-10 px-4 rounded-xl border border-gray-200 bg-white text-sm font-semibold outline-none focus:ring-2 focus:ring-indigo-400"
             />
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button type="button" className={chipClass(filter === 'all')} onClick={() => setFilter('all')}>
                 ทั้งหมด
               </button>
@@ -359,6 +387,9 @@ export default function AdminChatPage() {
               </button>
               <button type="button" className={chipClass(filter === 'unread')} onClick={() => setFilter('unread')}>
                 💌 ยังไม่ตอบ{totalUnread > 0 ? ` (${totalUnread})` : ''}
+              </button>
+              <button type="button" className={chipClass(filter === 'doing')} onClick={() => setFilter('doing')}>
+                ✏️ กำลังทำ{doingCount > 0 ? ` (${doingCount})` : ''}
               </button>
               <button type="button" className={chipClass(filter === 'online')} onClick={() => setFilter('online')}>
                 🟢 ออนไลน์
@@ -394,6 +425,15 @@ export default function AdminChatPage() {
                       <p className="text-sm font-black text-gray-800 truncate">{r.display_name}</p>
                       <span className="text-[10px] font-bold text-gray-400 shrink-0">{r.group_name || ''}</span>
                     </div>
+                    {r.act && (
+                      <p className={`text-[11px] truncate font-black ${r.stuck ? 'text-amber-600' : 'text-indigo-600'}`}>
+                        {r.stuck ? '😵' : '✏️'} ข้อ {r.act.problem_no}/{r.act.problem_total}
+                        {r.act.set_title ? ` • ${r.act.set_title}` : ''}
+                        {r.stuck
+                          ? ` • ${minutesText(r.act.seconds_on_problem)}${r.act.wrong_count > 0 ? ` ผิด ${r.act.wrong_count}` : ''}`
+                          : ''}
+                      </p>
+                    )}
                     <p className={`text-xs truncate ${r.unread > 0 ? 'font-black text-gray-700' : 'font-semibold text-gray-400'}`}>
                       {r.preview || (r.online ? 'ออนไลน์อยู่ ทักได้เลย' : 'ยังไม่เคยคุยกัน')}
                     </p>
@@ -441,6 +481,45 @@ export default function AdminChatPage() {
                   </p>
                 </div>
               </div>
+
+              {activeAct && (
+                <div
+                  className={`px-4 py-2.5 border-b shrink-0 ${
+                    activeStuck ? 'bg-amber-50 border-amber-200' : 'bg-indigo-50/70 border-indigo-100'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs font-bold">
+                    <span className={activeStuck ? 'text-amber-700' : 'text-indigo-700'}>
+                      {activeStuck ? '😵 น่าจะติด' : '✏️ กำลังทำ'}: {activeAct.set_title || 'แบบฝึกหัด'} • ข้อ{' '}
+                      {activeAct.problem_no}/{activeAct.problem_total}
+                    </span>
+                    <span className="text-gray-500">
+                      อยู่ข้อนี้ {minutesText(activeAct.seconds_on_problem)} • ตอบผิด {activeAct.wrong_count} ครั้ง
+                    </span>
+                    <span className="ml-auto flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowProblem((v) => !v)}
+                        className="px-3 py-1 rounded-full bg-white border border-gray-200 text-[11px] font-extrabold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                      >
+                        👁 {showProblem ? 'ซ่อนโจทย์' : 'ดูโจทย์'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={nudge}
+                        className="px-3 py-1 rounded-full bg-indigo-600 text-[11px] font-extrabold text-white hover:bg-indigo-700 cursor-pointer"
+                      >
+                        👋 ทักเรื่องข้อนี้
+                      </button>
+                    </span>
+                  </div>
+                  {showProblem && (
+                    <div className="mt-2 text-xs font-semibold text-gray-700 bg-white rounded-xl border border-indigo-100 p-3 break-words">
+                      <MathText text={activeAct.question_text || 'ไม่พบข้อความโจทย์'} />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex-1 min-h-0 overflow-y-auto px-4 py-5">
                 <div className="space-y-3">

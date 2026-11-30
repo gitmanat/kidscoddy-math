@@ -9,6 +9,7 @@ import { InlineMath } from 'react-katex'
 import { checkAnswer, answerToTex } from '@/lib/answerMath'
 import SosChatDrawer, { type SosChatDrawerHandle } from '@/components/SosChatDrawer'
 import { useClassroomPresence, getTeacherStatus } from '@/lib/chat'
+import { useActivityReporter } from '@/lib/activity'
 
 function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const resolvedParams = use(params)
@@ -25,6 +26,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const [sosMessage, setSosMessage] = useState('')
   const [sosSending, setSosSending] = useState(false)
   const [sosError, setSosError] = useState('')
+  const [wrongCounts, setWrongCounts] = useState<{ [problemId: string]: number }>({})
   const sosChatRef = useRef<SosChatDrawerHandle>(null)
   const { users: classroomUsers, ready: presenceReady } = useClassroomPresence(student)
   const teacherStatus = getTeacherStatus(classroomUsers)
@@ -159,6 +161,16 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   }
 
   const currentProb = problems[currentIndex]
+  const wrongCount = currentProb ? wrongCounts[currentProb.id] || 0 : 0
+  useActivityReporter({
+    me: student,
+    setId,
+    problemId: currentProb?.id,
+    problemNo: currentIndex + 1,
+    total: problems.length,
+    wrongCount,
+    enabled: !loading && !isCompleted, // ทำจบชุดแล้ว = ไม่ได้กำลังทำ ระบบจะลบสถานะให้
+  })
 
   // เปลี่ยนข้อด้วยมือ (ยกเลิกตัวนับเวลาเลื่อนข้ออัตโนมัติถ้ามี)
   const goToIndex = (idx: number) => {
@@ -244,6 +256,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
       [currentProb.id]: { isCorrect, checked: true, showSolution: false, hint },
     }
     setResults(newResults)
+
+    if (!isCorrect) {
+      setWrongCounts((w) => ({ ...w, [currentProb.id]: (w[currentProb.id] || 0) + 1 }))
+    }
 
     if (isCorrect) {
       confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } })

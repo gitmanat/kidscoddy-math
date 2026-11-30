@@ -286,6 +286,9 @@ const SosChatDrawer = forwardRef<SosChatDrawerHandle, Props>(function SosChatDra
                 {sending ? '...' : 'ส่ง'}
               </button>
             </div>
+            <p className="text-[10px] font-semibold text-gray-400 text-center">
+              👀 ครูเห็นว่าหนูกำลังทำข้อไหนอยู่ เพื่อช่วยได้ตรงจุด
+            </p>
           </div>
         </div>
       )}

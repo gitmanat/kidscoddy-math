@@ -20,7 +20,7 @@ const timeOf = (iso: string) =>
 
 // ข้อความครู = กรอบทอง / ข้อความเด็ก = ม่วง  (ตำแหน่งซ้าย-ขวา ขึ้นกับว่าใครเป็นคนดูอยู่)
 // แสดงข้อความที่มีสูตร LaTeX คั่นด้วย $...$ (รูปแบบเดียวกับหน้าโจทย์และ /admin/sos)
-function MathText({ text }: { text: string }) {
+export function MathText({ text }: { text: string }) {
   return (
     <>
       {text.split('$').map((part, i) =>
