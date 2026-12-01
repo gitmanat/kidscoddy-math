@@ -4,6 +4,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
+import RoomChat from '@/components/RoomChat'
+import FriendInviteModal from '@/components/FriendInviteModal'
+import GameInviteBanner from '@/components/GameInviteBanner'
+import { useGameInvites } from '@/lib/kidchat'
 import { CoinIcon } from '@/components/CoinIcon'
 
 // =====================================================================
@@ -86,6 +90,21 @@ export default function MonsterMultiPage() {
   const audioRef = useRef<AudioContext | null>(null)
   const syncedUserRef = useRef(false)
   const lastIdxRef = useRef(0)
+
+  const [inviteOpen, setInviteOpen] = useState(false)
+  // ดึงคำชวนจากเพื่อนเฉพาะตอนที่ยังไม่ได้อยู่ในห้อง
+  const { invites, dismiss: dismissInvite } = useGameInvites(student, !!student && !roomId)
+
+  // เข้าห้องอัตโนมัติเมื่อมาจากคำชวนที่ Dashboard (/monster/multi?code=12345)
+  useEffect(() => {
+    if (!student || booting || roomId) return
+    const code = new URLSearchParams(window.location.search).get('code')
+    if (code && /^\d{5}$/.test(code)) {
+      window.history.replaceState(null, '', window.location.pathname)
+      joinByCode(code)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [student, booting])
 
   // ---------- เสียง ----------
   const ensureAudio = () => {
@@ -440,6 +459,15 @@ export default function MonsterMultiPage() {
         </header>
 
         <main className="max-w-4xl mx-auto px-4 mt-5 space-y-5">
+          <GameInviteBanner
+            invites={invites}
+            busy={busy}
+            onJoin={(code, id) => {
+              dismissInvite(id)
+              joinByCode(code)
+            }}
+            onDismiss={dismissInvite}
+          />
           {error && <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700">{error}</div>}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -582,6 +610,13 @@ export default function MonsterMultiPage() {
             >
               📋 คัดลอกรหัส
             </button>
+            <button
+              type="button"
+              onClick={() => setInviteOpen(true)}
+              className="mt-1 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-sm font-black shadow-md hover:scale-105 active:scale-95 transition cursor-pointer"
+            >
+              📨 ชวนเพื่อน
+            </button>
             <div className="flex flex-wrap justify-center gap-2 pt-1 text-[11px] font-extrabold">
               <span className="px-2.5 py-1 rounded-full bg-purple-100 text-purple-700">{isCoop ? '🤝 ช่วยกันสู้' : '⚔️ แข่งกัน'}</span>
               <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
@@ -618,6 +653,8 @@ export default function MonsterMultiPage() {
             </div>
           </div>
 
+          <RoomChat me={student} roomId={roomId} roomCode={room.code} phase="lobby" />
+
           <div className="grid grid-cols-1 gap-2">
             {isHost ? (
               <button
@@ -635,6 +672,15 @@ export default function MonsterMultiPage() {
               {isHost ? '✕ ยกเลิกห้อง' : '← ออกจากห้อง'}
             </button>
           </div>
+          {inviteOpen && (
+            <FriendInviteModal
+              me={student}
+              code={room.code}
+              mode={isCoop ? 'coop' : 'versus'}
+              label={`${room.stage.emoji} ${room.stage.name}`}
+              onClose={() => setInviteOpen(false)}
+            />
+          )}
         </main>
       </div>
     )
@@ -717,7 +763,7 @@ export default function MonsterMultiPage() {
               </div>
             ))}
           </div>
-
+          <RoomChat me={student} roomId={roomId} roomCode={room.code} phase="finished" />
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -745,7 +791,7 @@ export default function MonsterMultiPage() {
   return (
     <div className="min-h-[100dvh] bg-gradient-to-b from-indigo-200 via-purple-100 to-pink-100 flex flex-col select-none touch-manipulation">
       {styles}
-
+      <RoomChat me={student} roomId={roomId} roomCode={room.code} phase="playing" />
       <div className="px-3 pt-3 flex items-center justify-between gap-2">
         <button type="button" onClick={leaveRoom} className="px-3 py-1.5 bg-white/80 hover:bg-white text-gray-600 text-xs font-extrabold rounded-xl cursor-pointer">
           ✕ ออก

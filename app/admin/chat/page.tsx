@@ -357,6 +357,12 @@ export default function AdminChatPage() {
               </button>
             </div>
             <button
+              onClick={() => router.push('/admin/kidchat')}
+              className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
+            >
+              🛡️ แชทเพื่อน
+            </button>
+            <button
               onClick={() => router.push('/dashboard')}
               className="px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
             >

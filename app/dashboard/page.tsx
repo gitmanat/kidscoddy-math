@@ -11,6 +11,8 @@ import { CoinIcon } from '@/components/CoinIcon'
 import AssignDateField from '@/components/AssignDateField'
 import TeacherChatCard from '@/components/TeacherChatCard'
 import { useChatBadge, useClassroomPresence, getTeacherStatus } from '@/lib/chat'
+import GameInviteBanner from '@/components/GameInviteBanner'
+import { useGameInvites } from '@/lib/kidchat'
 
 // =====================================================================
 // 🏯 ฉายาตามเลเวล 1-100 แนวนิยายกำลังภายในจีน (ฝึกบำเพ็ญสู่เซียน)
@@ -491,6 +493,7 @@ export default function StudentDashboard() {
   const onlineStudentCount = classroomUsers.filter((u) => u.role === 'student').length
   // 0 = ยังไม่ได้อ่านเวลา (อ่านใน useEffect เพื่อไม่ให้ Date.now() ถูกคำนวณตอน prerender)
   const [nowTick, setNowTick] = useState(0)
+  const { invites: gameInvites, dismiss: dismissGameInvite } = useGameInvites(student, !!student && student?.role !== 'admin', 15000)
   const currentLevelRowRef = useRef<HTMLDivElement | null>(null)
 
   // 🟢 heartbeat: บอกระบบว่าเด็กกำลังออนไลน์ + รีเฟรชสถานะเพื่อนทุก 60 วินาที
@@ -1326,6 +1329,15 @@ export default function StudentDashboard() {
             เข้าสู่สนามประลอง →
           </div>
         </div>
+
+        <GameInviteBanner
+          invites={gameInvites}
+          onJoin={(code, id) => {
+            dismissGameInvite(id)
+            router.push(`/monster/multi?code=${code}`)
+          }}
+          onDismiss={dismissGameInvite}
+        />
 
         {/* ส่วนที่ 2: ภารกิจฝึกฝนคณิตศาสตร์ */}
         <div className="space-y-4">
