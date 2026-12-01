@@ -13,6 +13,7 @@ import TeacherChatCard from '@/components/TeacherChatCard'
 import { useChatBadge, useClassroomPresence, getTeacherStatus } from '@/lib/chat'
 import GameInviteBanner from '@/components/GameInviteBanner'
 import { useGameInvites } from '@/lib/kidchat'
+import AnnouncementPopup from '@/components/AnnouncementPopup'
 
 // =====================================================================
 // 🏯 ฉายาตามเลเวล 1-100 แนวนิยายกำลังภายในจีน (ฝึกบำเพ็ญสู่เซียน)
@@ -975,6 +976,8 @@ export default function StudentDashboard() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 pb-12">
+      {/* 📣 ประกาศป๊อปอัปตอนเข้าสู่ระบบ (เฉพาะนักเรียน) */}
+      <AnnouncementPopup me={student} />
       <header className="bg-white/85 backdrop-blur-md shadow-sm border-b border-indigo-100 px-6 py-4 sticky top-0 z-10">
         <div className="max-w-5xl mx-auto flex flex-wrap justify-between items-center gap-3">
           <div className="flex items-center space-x-3">
@@ -1007,6 +1010,12 @@ export default function StudentDashboard() {
                   className="px-3.5 py-2 bg-sky-100 hover:bg-sky-200 text-sky-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
                 >
                   ✉️ ส่งจดหมาย
+                </button>
+                <button
+                  onClick={() => router.push('/admin/announcements')}
+                  className="px-3.5 py-2 bg-pink-100 hover:bg-pink-200 text-pink-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
+                >
+                  📣 ประกาศ
                 </button>
                 <button
                   onClick={() => router.push('/admin/monster')}
