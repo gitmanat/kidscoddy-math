@@ -16,8 +16,6 @@ export default function LoginPage() {
     setError('')
     setLoading(true)
 
-    console.log("กำลังค้นหา:", { username: username.trim().toLowerCase(), pin })
-
     try {
       // ใช้ .maybeSingleแทน .single() เพื่อป้องกันแอปล่มเวลาเจอข้อมูลหรือหาไม่เจอ
       const { data, error: dbError } = await supabase
@@ -26,8 +24,6 @@ export default function LoginPage() {
         .eq('username', username.trim().toLowerCase())
         .eq('pin_code', pin.trim())
         .maybeSingle()
-
-      console.log("ผลลัพธ์จาก Supabase:", { data, dbError })
 
       if (dbError) {
         setError(`เกิดข้อผิดพลาดจากระบบฐานข้อมูล: ${dbError.message}`)
@@ -41,7 +37,17 @@ export default function LoginPage() {
         return
       }
 
-      localStorage.setItem('kidscoddy_user', JSON.stringify(data))
+      // ไม่เก็บ PIN ลงในเครื่อง (ไฟล์อื่นๆ ไม่ได้ใช้ pin_code)
+      const safeUser: any = { ...data }
+      delete safeUser.pin_code
+      localStorage.setItem('kidscoddy_user', JSON.stringify(safeUser))
+
+      // เริ่มรอบการล็อกอินใหม่: ล้างรายการ "ประกาศที่เห็นแล้วในรอบนี้" เพื่อให้ประกาศแบบ "ทุกครั้งที่เข้าสู่ระบบ" แสดงอีกครั้ง
+      try {
+        sessionStorage.removeItem('kidscoddy_ann_session')
+      } catch {
+        /* ไม่เป็นไร */
+      }
 
       // 🍪 เพิ่มบันทึก Role ลงใน Cookie เพื่อให้ Middleware ตรวจสอบได้ (อายุ 1 วัน)
       document.cookie = `kidscoddy_role=${data.role}; path=/; max-age=86400; SameSite=Lax`
