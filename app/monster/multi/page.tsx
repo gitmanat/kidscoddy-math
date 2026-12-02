@@ -9,6 +9,7 @@ import FriendInviteModal from '@/components/FriendInviteModal'
 import GameInviteBanner from '@/components/GameInviteBanner'
 import { useGameInvites } from '@/lib/kidchat'
 import { CoinIcon } from '@/components/CoinIcon'
+import { MultiRaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -57,32 +58,6 @@ function ZoomAvatar({ user, size = 'sm', badge, caption }: { user: any; size?: '
   )
 }
 
-function MiniRunner({ user, isMe, surging }: { user: any; isMe?: boolean; surging?: boolean }) {
-  if (!user) return <div className="w-7 h-9 rounded-full bg-purple-200/70" />
-  return (
-    <div className="relative flex flex-col items-center pointer-events-none select-none">
-      {surging && (
-        <span className="absolute -left-3.5 bottom-2 text-xs leading-none" style={{ animation: 'mm-puff .5s ease-out infinite' }}>
-          💨
-        </span>
-      )}
-      <span
-        className={`text-[8px] font-black px-1 rounded-full whitespace-nowrap leading-tight mb-0.5 max-w-[54px] truncate ${
-          isMe ? 'bg-purple-600 text-white shadow' : 'bg-white/90 text-gray-700 border border-gray-200/70'
-        }`}
-      >
-        {isMe ? '★ คุณ' : user.display_name}
-      </span>
-      <div
-        className="[&>div]:!bg-transparent [&>div]:!border-0 [&>div]:!shadow-none [&>div]:!ring-0 overflow-visible scale-[0.52] origin-bottom -mb-4"
-        style={{ animation: 'mm-stride .38s ease-in-out infinite' }}
-      >
-        <AvatarDisplay user={user} size="md" view="full" />
-      </div>
-    </div>
-  )
-}
-
 export default function MonsterMultiPage() {
   const router = useRouter()
   const [student, setStudent] = useState<any>(null)
@@ -105,8 +80,7 @@ export default function MonsterMultiPage() {
   const [input, setInput] = useState('')
   const [myAns, setMyAns] = useState<{ idx: number; correct: boolean | null } | null>(null)
   const [sound, setSound] = useState(true)
-  const [smoothPct, setSmoothPct] = useState<Record<string, number>>({})
-  const [surgingIds, setSurgingIds] = useState<Record<string, boolean>>({})
+  const [finaleDone, setFinaleDone] = useState(false)
 
   const offsetRef = useRef(0)
   const inflightRef = useRef(false)
@@ -115,9 +89,9 @@ export default function MonsterMultiPage() {
   const audioRef = useRef<AudioContext | null>(null)
   const syncedUserRef = useRef(false)
   const lastIdxRef = useRef(0)
-  const targetPctRef = useRef<Record<string, number>>({})
-  const currentPctRef = useRef<Record<string, number>>({})
-  const prevScoreRef = useRef<Record<string, number>>({})
+  const sawPlayRef = useRef(false)
+  const finaleStartRef = useRef(false)
+  const tickRef = useRef(-1)
 
   const [inviteOpen, setInviteOpen] = useState(false)
   const { invites, dismiss: dismissInvite } = useGameInvites(student, !!student && !roomId)
@@ -154,6 +128,8 @@ export default function MonsterMultiPage() {
     osc.start(t0)
     osc.stop(t0 + len + 0.02)
   }
+
+  const sfx = (n: SfxName, k = 0) => playSfx(audioRef.current, sound, n, k)
 
   useEffect(() => {
     const stored = localStorage.getItem('kidscoddy_user')
@@ -209,11 +185,9 @@ export default function MonsterMultiPage() {
     rosterKeyRef.current = ''
     syncedUserRef.current = false
     lastIdxRef.current = 0
-    targetPctRef.current = {}
-    currentPctRef.current = {}
-    prevScoreRef.current = {}
-    setSmoothPct({})
-    setSurgingIds({})
+    setFinaleDone(false)
+    sawPlayRef.current = false
+    finaleStartRef.current = false
     setMyAns(null)
     setInput('')
     if (msg) setError(msg)
@@ -267,89 +241,6 @@ export default function MonsterMultiPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, student])
 
-  // คำนวณระยะวิ่งของทุกคนให้เห็นความต่างและการแซงชัดเจน วิ่งต่อเนื่อง 60fps
-  useEffect(() => {
-    if (!state?.room || state.room.status !== 'playing') return
-    const rm = state.room
-    const pls: any[] = (state.players || []).filter((p: any) => !p.left)
-    const totalQ = Math.max(1, Number(rm.total_questions || 10))
-    const paceScale = Math.max(300, totalQ * 520)
-    const coopBossPct = Math.min(82, Math.max(4, Math.round(((rm.hp_max - rm.hp_left) / Math.max(1, rm.hp_max)) * 82)))
-    const newlySurging: Record<string, boolean> = {}
-
-    pls.forEach((p, idx) => {
-      const scoreVal = Number(p.score || 0)
-      const correctVal = Number(p.correct || 0)
-      const metric = rm.mode === 'coop' ? correctVal : scoreVal
-      const prevMetric = prevScoreRef.current[p.user_id]
-      if (prevMetric !== undefined && metric > prevMetric) {
-        newlySurging[p.user_id] = true
-      }
-      prevScoreRef.current[p.user_id] = metric
-
-      const versusPct = Math.min(
-        82,
-        Math.max(2, Math.round((scoreVal / paceScale) * 76 + (correctVal / totalQ) * 14))
-      )
-      const rawPct =
-        rm.mode === 'coop'
-          ? Math.min(82, Math.max(4, coopBossPct + ((idx % 2 === 0 ? 1 : -1) * Math.min(8, correctVal * 2))))
-          : versusPct
-
-      targetPctRef.current[p.user_id] = rawPct
-      if (currentPctRef.current[p.user_id] === undefined) {
-        currentPctRef.current[p.user_id] = rawPct
-      }
-    })
-
-    if (Object.keys(newlySurging).length > 0) {
-      setSurgingIds((prev) => ({ ...prev, ...newlySurging }))
-      setTimeout(() => {
-        setSurgingIds((prev) => {
-          const next = { ...prev }
-          Object.keys(newlySurging).forEach((k) => delete next[k])
-          return next
-        })
-      }, 900)
-    }
-  }, [state])
-
-  useEffect(() => {
-    if (!roomId || state?.room?.status !== 'playing') return
-    let rafId = 0
-    let lastTs = performance.now()
-
-    const step = (ts: number) => {
-      const dt = Math.min(0.05, (ts - lastTs) / 1000)
-      lastTs = ts
-      let changed = false
-      const nextMap: Record<string, number> = { ...currentPctRef.current }
-
-      Object.keys(targetPctRef.current).forEach((uid) => {
-        const cur = currentPctRef.current[uid] ?? 2
-        const tgt = targetPctRef.current[uid] ?? 2
-        const diff = tgt - cur
-        if (Math.abs(diff) > 0.04) {
-          const stepAmt = diff * Math.min(1, dt * 7.5)
-          const updated = Math.min(84, Math.max(1, cur + stepAmt))
-          currentPctRef.current[uid] = updated
-          nextMap[uid] = updated
-          changed = true
-        } else if (cur !== tgt) {
-          currentPctRef.current[uid] = tgt
-          nextMap[uid] = tgt
-          changed = true
-        }
-      })
-
-      if (changed) setSmoothPct(nextMap)
-      rafId = requestAnimationFrame(step)
-    }
-
-    rafId = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(rafId)
-  }, [roomId, state?.room?.status])
-
   const curIdx = state?.room?.cur_index || 0
   useEffect(() => {
     if (curIdx !== lastIdxRef.current) {
@@ -365,9 +256,6 @@ export default function MonsterMultiPage() {
       const updated = { ...student, ...state.me_user }
       setStudent(updated)
       localStorage.setItem('kidscoddy_user', JSON.stringify(updated))
-      const win = state.room.mode === 'coop' ? state.room.win : true
-      if (win) [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, 'triangle', 0.07, i * 0.12))
-      else beep(220, 0.5, 'triangle', 0.05)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.room?.status, state?.me_user])
@@ -479,10 +367,8 @@ export default function MonsterMultiPage() {
       const { data } = await supabase.rpc('mp_answer', { p_user_id: student.id, p_room_id: roomId, p_idx: idx, p_answer: clean })
       if (data?.ok) {
         setMyAns({ idx, correct: data.correct })
-        if (data.correct) {
-          beep(880, 0.1)
-          beep(1175, 0.14, 'sine', 0.06, 0.09)
-        } else beep(180, 0.28, 'sawtooth', 0.05)
+        if (data.correct) sfx('ding')
+        else sfx('buzz')
         try {
           navigator.vibrate?.(data.correct ? 15 : 80)
         } catch {}
@@ -576,13 +462,43 @@ export default function MonsterMultiPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, answered, input, q, isChoice, isPoly, isPrimeBool, allowNeg])
 
+  // บันทึกว่าเคยเห็นช่วงเล่นจริง เพื่อให้ฉากเข้าเส้นชัยเล่นเฉพาะคนที่อยู่ในเกม
+  useEffect(() => {
+    if (state?.room?.status === 'playing') sawPlayRef.current = true
+  }, [state?.room?.status])
+
+  // ห้องจบ -> เล่นฉากเข้าเส้นชัย/ชนปีศาจ ~3.6 วินาที แล้วค่อยแสดงหน้าสรุป
+  useEffect(() => {
+    if (state?.room?.status !== 'finished' || !sawPlayRef.current || finaleStartRef.current) return
+    finaleStartRef.current = true
+    setTimeout(() => setFinaleDone(true), 3600)
+  }, [state?.room?.status])
+
+  // เสียงนับถอยหลังก่อนเริ่มข้อ และ 3-2-1 วินาทีสุดท้าย
+  useEffect(() => {
+    if (phase === 'countdown') sfx(secsToStart > 0 ? 'tick' : 'go')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, secsToStart])
+  useEffect(() => {
+    if (phase !== 'question' || answered) return
+    const s = Math.ceil(timeLeft)
+    if (s > 0 && s <= 3 && s !== tickRef.current) {
+      tickRef.current = s
+      sfx('tick')
+    } else if (s > 3) tickRef.current = -1
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeLeft, phase, answered])
+
   const styles = (
+    <>
+    <RaceStyles />
     <style>{`
       @keyframes mm-pop { 0% { transform: scale(.7); opacity: 0; } 70% { transform: scale(1.05); } 100% { transform: scale(1); opacity: 1; } }
       @keyframes mm-stride { 0%,100% { transform: translateY(0px) rotate(3deg); } 50% { transform: translateY(-4px) rotate(6deg); } }
       @keyframes mm-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
       @keyframes mm-puff { 0% { transform: translateX(2px) scale(.8); opacity: .9; } 100% { transform: translateX(-8px) scale(1.2); opacity: 0; } }
     `}</style>
+    </>
   )
 
   const me = players.find((p) => p.user_id === student?.id)
@@ -816,22 +732,23 @@ export default function MonsterMultiPage() {
     )
   }
 
-  if (room.status === 'finished') {
+  if (room.status === 'finished' && (finaleDone || !sawPlayRef.current)) {
     const ranked = [...players].sort((a, b) => (a.rank ?? 999) - (b.rank ?? 999))
     const totalCorrect = Math.max(1, players.reduce((s, p) => s + p.correct, 0))
     return (
       <div className="min-h-screen bg-gradient-to-br from-indigo-100 via-purple-100 to-pink-100 pb-10">
         {styles}
+        <ResultConfetti active={isCoop ? Boolean(room.win) : true} count={48} />
         <main className="max-w-2xl mx-auto px-4 pt-6 space-y-4">
           <div className="bg-white rounded-3xl shadow-2xl border-4 border-amber-300 p-6 text-center space-y-3" style={{ animation: 'mm-pop .5s ease-out' }}>
-            <div className="text-6xl">{isCoop ? (room.win ? '🎉' : '💪') : '🏆'}</div>
+            <div className="text-7xl" style={{ animation: 'mr-hero .9s ease-out both' }}>{isCoop ? (room.win ? '🎉' : '💪') : '🏆'}</div>
             <h2 className="text-2xl font-black text-gray-800">
               {isCoop ? (room.win ? `ช่วยกันปราบ ${room.stage.name} สำเร็จ!` : 'ครั้งนี้อสูรแข็งแกร่งไป ลองใหม่ด้วยกันนะ!') : 'จบการแข่งขัน!'}
             </h2>
             {me && (
               <div className="rounded-2xl bg-amber-50 border border-amber-200 py-3">
                 <p className="inline-flex items-center justify-center gap-2 text-xl font-black text-amber-700">
-                  +{me.coins} <CoinIcon className="w-6 h-6 inline-block" />   +{me.xp} ✨ XP
+                  +<CountUp to={me.coins} ms={1200} /> <CoinIcon className="w-6 h-6 inline-block" />   +<CountUp to={me.xp} ms={1200} /> ✨ XP
                 </p>
               </div>
             )}
@@ -840,7 +757,11 @@ export default function MonsterMultiPage() {
           <div className="bg-white/95 rounded-3xl border border-purple-100 p-4 space-y-1.5">
             <p className="text-sm font-black text-gray-800">{isCoop ? '🤝 ใครช่วยสู้ไว้บ้าง (ตอบถูกกี่ข้อ)' : '📋 อันดับทั้งหมด'}</p>
             {(isCoop ? [...players].sort((a, b) => b.correct - a.correct) : ranked).map((p, i) => (
-              <div key={p.user_id} className={`flex items-center gap-3 rounded-2xl border px-3 py-2 ${p.user_id === student?.id ? 'bg-purple-50 border-purple-300' : 'bg-gray-50 border-gray-100'}`}>
+              <div
+                key={p.user_id}
+                className={`flex items-center gap-3 rounded-2xl border px-3 py-2 ${p.user_id === student?.id ? 'bg-purple-50 border-purple-300' : 'bg-gray-50 border-gray-100'}`}
+                style={{ animation: 'mm-pop .45s ease-out both', animationDelay: `${i * 90}ms` }}
+              >
                 <span className="w-7 text-center text-sm font-black text-gray-500">{isCoop ? (i < 3 && p.correct > 0 ? MEDALS[i] : i + 1) : MEDALS[(p.rank || 99) - 1] || p.rank}</span>
                 <ZoomAvatar user={roster[p.user_id]} size="sm" caption={p.display_name} />
                 <div className="min-w-0 flex-1">
@@ -875,12 +796,9 @@ export default function MonsterMultiPage() {
   }
 
   const last = state.last_round
-  const hpPct = room.hp_max > 0 ? Math.max(0, Math.round((room.hp_left / room.hp_max) * 100)) : 0
-  const totalQ = Math.max(1, Number(room.total_questions || 10))
-  const paceScale = Math.max(300, totalQ * 520)
-  const coopBossPct = Math.min(82, Math.max(4, Math.round(((room.hp_max - room.hp_left) / Math.max(1, room.hp_max)) * 82)))
   const showReveal = phase === 'countdown' && last && last.idx === curIdx - 1
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+  const dangerLevel = phase === 'question' && !answered ? Math.max(0, Math.min(1, (30 - timePct) / 30)) : 0
 
   return (
     <div className="min-h-[100dvh] bg-gradient-to-b from-sky-200 via-indigo-100 to-emerald-100 flex flex-col select-none touch-manipulation">
@@ -906,81 +824,19 @@ export default function MonsterMultiPage() {
         </button>
       </div>
 
-      {/* สนามแข่งลู่วิ่งแบบกะทัดรัด วิ่งแซงต่อเนื่อง + ปีศาจรออยู่เส้นชัย */}
-      <div className="relative mx-2.5 mt-1.5 rounded-2xl bg-gradient-to-b from-sky-100/95 to-emerald-200/95 border border-white shadow-inner px-2.5 pt-1.5 pb-1 overflow-visible">
-        {isCoop ? (
-          <>
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-[10px] font-black text-emerald-900 bg-white/80 px-1.5 py-0.5 rounded-full">🚩</span>
-              <div className="flex-1 max-w-[220px]">
-                <div className="h-2 rounded-full bg-white/80 overflow-hidden border border-rose-200">
-                  <div className="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-300" style={{ width: `${hpPct}%` }} />
-                </div>
-                <p className="text-[9px] font-black text-gray-600 text-center leading-tight mt-0.5">
-                  HP {room.hp_left}/{room.hp_max} {room.team_combo >= 3 && <span className="text-orange-600">• 🔥x{room.team_combo}</span>}
-                </p>
-              </div>
-              <div className="text-2xl leading-none" style={{ animation: 'mm-bob 2s ease-in-out infinite' }}>
-                {room.stage.emoji}
-              </div>
-            </div>
-            <div className="relative h-16 border-b-2 border-dashed border-emerald-600/40">
-              {activePlayers.map((p, idx) => {
-                const isMePlayer = p.user_id === student?.id
-                const fallbackPct = Math.min(82, Math.max(4, coopBossPct + ((idx % 2 === 0 ? 1 : -1) * Math.min(8, p.correct * 2))))
-                const pct = smoothPct[p.user_id] ?? fallbackPct
-                return (
-                  <div
-                    key={p.user_id}
-                    className="absolute bottom-0 will-change-transform"
-                    style={{ left: `${pct}%`, zIndex: isMePlayer ? 25 : 10 + (p.correct || 0) }}
-                  >
-                    <MiniRunner user={roster[p.user_id]} isMe={isMePlayer} surging={Boolean(surgingIds[p.user_id])} />
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="flex items-center justify-between text-[10px] font-black text-indigo-900 mb-0.5">
-              <span>🚩 ออกตัว</span>
-              <span className="truncate max-w-[170px]">🏁 {room.stage.name}</span>
-            </div>
-            <div className="relative h-16 border-b-2 border-dashed border-indigo-500/40">
-              {/* ปีศาจรออยู่เส้นชัยฝั่งขวา */}
-              <div
-                className="absolute right-0.5 bottom-0 flex flex-col items-center pointer-events-none select-none z-10"
-                title={room.stage.name}
-              >
-                <span className="text-[8px] font-black bg-rose-600/90 text-white px-1 rounded-full leading-tight mb-0.5">
-                  เส้นชัย
-                </span>
-                <div className="text-2xl leading-none" style={{ animation: 'mm-bob 1.8s ease-in-out infinite' }}>
-                  {room.stage.emoji}
-                </div>
-              </div>
-
-              {activePlayers.map((p, idx) => {
-                const isMePlayer = p.user_id === student?.id
-                const fallbackPct = Math.min(
-                  82,
-                  Math.max(2, Math.round((Number(p.score || 0) / paceScale) * 76 + (Number(p.correct || 0) / totalQ) * 14))
-                )
-                const pct = smoothPct[p.user_id] ?? fallbackPct
-                return (
-                  <div
-                    key={p.user_id}
-                    className="absolute bottom-0 will-change-transform"
-                    style={{ left: `${pct}%`, zIndex: isMePlayer ? 25 : 10 + idx }}
-                  >
-                    <MiniRunner user={roster[p.user_id]} isMe={isMePlayer} surging={Boolean(surgingIds[p.user_id])} />
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        )}
+      {/* สนามวิ่ง: ทุกคนวิ่งคนละเลน แซงกันจริง ปีศาจรอที่เส้นชัยขวาสุด จบเกมวิ่งเข้าชนปีศาจ */}
+      <div className="mx-2.5 mt-1.5">
+        <MultiRaceTrack
+          key={roomId}
+          room={room}
+          players={players}
+          roster={roster}
+          meId={student?.id}
+          phase={phase}
+          finale={room.status === 'finished'}
+          danger={dangerLevel}
+          onSfx={(n) => sfx(n)}
+        />
       </div>
 
       <div className="mx-2.5 mt-1.5 h-2 rounded-full bg-white/80 overflow-hidden">
@@ -1006,12 +862,13 @@ export default function MonsterMultiPage() {
                 {last.explain && <p className="text-[10px] font-bold text-amber-800">💡 {last.explain}</p>}
               </div>
             )}
-            <p className="text-2xl font-black text-purple-700">{secsToStart > 0 ? secsToStart : 'ลุย!'}</p>
+            <p key={secsToStart} className="text-2xl font-black text-purple-700" style={{ animation: 'mm-pop .4s ease-out' }}>{secsToStart > 0 ? secsToStart : 'ลุย!'}</p>
           </div>
         )}
         {phase === 'question' && q && <p className="text-xl sm:text-3xl font-black text-gray-800 tracking-wide break-words">{q.text}</p>}
         {phase === 'question' && !q && <p className="text-xs font-bold text-gray-400">⏳ กำลังโหลดโจทย์...</p>}
         {phase === 'closing' && <p className="text-xs font-black text-gray-500">⏳ กำลังสรุปผลข้อนี้...</p>}
+        {phase === 'finished' && <p className="text-sm font-black text-indigo-700" style={{ animation: 'mm-pop .4s ease-out' }}>🏁 เข้าเส้นชัยแล้ว! กำลังสรุปผล...</p>}
         {answered && phase === 'question' && (
           <p className={`mt-1 text-xs font-black ${myCorrect === true ? 'text-emerald-600' : myCorrect === false ? 'text-rose-600' : 'text-gray-500'}`}>
             {myCorrect === true ? '✅ ถูกต้อง!' : myCorrect === false ? '❌ ยังไม่ถูก' : 'ส่งคำตอบแล้ว'} • ตอบแล้ว {answeredCount}/{activePlayers.length} คน

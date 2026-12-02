@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
+import { RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -66,45 +67,13 @@ function ZoomAvatar({ user, size = 'sm', medal, caption }: { user: any; size?: '
   )
 }
 
-function RunnerAvatar({
-  user,
-  running = true,
-  dashed = false,
-  stumbled = false,
-  turbo = false,
-}: {
-  user: any
-  running?: boolean
-  dashed?: boolean
-  stumbled?: boolean
-  turbo?: boolean
-}) {
-  return (
-    <div className="relative inline-flex flex-col items-center select-none pointer-events-none">
-      {(dashed || turbo) && (
-        <span className="absolute -left-5 bottom-2 text-lg animate-bounce" aria-hidden="true">
-          {turbo ? '🔥' : '💨'}
-        </span>
-      )}
-      {stumbled && (
-        <span className="absolute -top-3 right-0 text-sm animate-ping" aria-hidden="true">
-          💫
-        </span>
-      )}
-      <div
-        className="[&>div]:!bg-transparent [&>div]:!border-0 [&>div]:!shadow-none [&>div]:!ring-0 overflow-visible"
-        style={{
-          animation: stumbled
-            ? 'mon-stumble .45s ease-out'
-            : running
-              ? 'mon-stride .42s ease-in-out infinite'
-              : undefined,
-        }}
-      >
-        <AvatarDisplay user={user} size="md" view="full" />
-      </div>
-    </div>
-  )
+// ข้อความป้ายฉลองคอมโบ (แสดงบนสนามวิ่ง)
+const COMBO_SAY: Record<number, string> = {
+  3: '🔥 ติดไฟแล้ว!',
+  5: '⚡ สายฟ้าฟาด!',
+  8: '🌈 หยุดไม่อยู่!',
+  10: '👑 เทพคอมโบ!',
+  15: '🚀 ทะลุจักรวาล!',
 }
 
 export default function MonsterPage() {
@@ -129,6 +98,7 @@ export default function MonsterPage() {
   const [hitKey, setHitKey] = useState(0)
   const [summary, setSummary] = useState<any>(null)
   const [levelUp, setLevelUp] = useState(false)
+  const [raceKey, setRaceKey] = useState(0)
 
   const [tab, setTab] = useState<'play' | 'rank'>('play')
   const [boardKind, setBoardKind] = useState<'power' | 'week' | 'combo'>('power')
@@ -144,6 +114,9 @@ export default function MonsterPage() {
   const audioRef = useRef<AudioContext | null>(null)
   const submitRef = useRef<(a: string) => void>(() => {})
   const prevLevelRef = useRef(1)
+  const trackRef = useRef<RaceHandle>(null)
+  const nearRef = useRef(false)
+  const tickRef = useRef(-1)
 
   useEffect(() => {
     const stored = localStorage.getItem('kidscoddy_user')
@@ -235,7 +208,8 @@ export default function MonsterPage() {
     osc.start(t0)
     osc.stop(t0 + len + 0.02)
   }
-  const vibrate = (ms: number) => {
+  const sfx = (n: SfxName, k = 0) => playSfx(audioRef.current, sound, n, k)
+  const vibrate = (ms: number | number[]) => {
     try {
       navigator.vibrate?.(ms)
     } catch {}
@@ -263,6 +237,10 @@ export default function MonsterPage() {
       setSummary(null)
       setLevelUp(false)
       setInput('')
+      setRaceKey((k) => k + 1)
+      nearRef.current = false
+      tickRef.current = -1
+      sfx('go')
       secondsRef.current = data.stage.seconds
       qStartRef.current = performance.now()
       setTimeLeft(data.stage.seconds)
@@ -304,16 +282,36 @@ export default function MonsterPage() {
         crit: data.correct && data.damage >= 2,
       })
       setHitKey((k) => k + 1)
+      const ended = data.status !== 'active' || !data.question
+      const won = ended && Boolean(data.summary?.won)
+      const lost = ended && !won
+      const crit = Boolean(data.correct && data.damage >= 2)
+      const track = trackRef.current
       if (data.correct) {
-        beep(880, 0.1)
-        beep(1175, 0.14, 'sine', 0.06, 0.09)
-        vibrate(15)
+        sfx('ding', data.combo)
+        vibrate(crit ? [20, 30, 40] : 15)
+        track?.cue({ type: 'correct', crit, damage: data.damage })
+        if (won) {
+          track?.cue({ type: 'win' })
+          vibrate([30, 40, 30, 40, 80])
+        } else {
+          const mile = COMBO_SAY[data.combo]
+          if (mile) {
+            track?.say(mile, 'good')
+            sfx('combo')
+          } else if (!nearRef.current && data.hp_left > 0 && data.hp_left / (stage?.hp || 1) <= 0.25) {
+            nearRef.current = true
+            setTimeout(() => trackRef.current?.say('🏁 ใกล้ถึงอสูรแล้ว! สู้ๆ!', 'info', 1700), 650)
+          }
+        }
       } else {
-        beep(180, 0.28, 'sawtooth', 0.05)
+        sfx('buzz')
         vibrate(90)
+        track?.cue(lost ? { type: 'lose' } : { type: 'wrong' })
       }
 
-      const wait = data.correct ? 950 : 1850
+      // จบเกมให้เวลาดูฉากวิ่งชนอสูร / โดนอสูรกระแทกก่อนขึ้นหน้าสรุป
+      const wait = won ? 3400 : lost ? 2900 : data.correct ? 950 : 1850
       setTimeout(() => {
         setFeedback(null)
         setInput('')
@@ -345,8 +343,7 @@ export default function MonsterPage() {
       setLevelUp(sum.user.level > prevLevelRef.current)
       prevLevelRef.current = sum.user.level
     }
-    if (sum?.won) [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, 'triangle', 0.07, i * 0.12))
-    else beep(220, 0.5, 'triangle', 0.05)
+    if (sum?.won) sfx('combo')
     busyRef.current = false
     setBusy(false)
     setView('result')
@@ -462,7 +459,20 @@ export default function MonsterPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, question, busy, input, stage, isPoly, isPrimeBool, allowNeg])
 
+  // นับถอยหลัง 3-2-1 วินาทีสุดท้ายให้ลุ้น
+  useEffect(() => {
+    if (view !== 'battle' || busy || !question) return
+    const s = Math.ceil(timeLeft)
+    if (s > 0 && s <= 3 && s !== tickRef.current) {
+      tickRef.current = s
+      sfx('tick')
+    } else if (s > 3) tickRef.current = -1
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeLeft])
+
   const styles = (
+    <>
+    <RaceStyles />
     <style>{`
       @keyframes mon-shake { 0%,100% { transform: translateX(0) rotate(0); } 20% { transform: translateX(-10px) rotate(-6deg); } 40% { transform: translateX(10px) rotate(6deg); } 60% { transform: translateX(-6px); } 80% { transform: translateX(6px); } }
       @keyframes mon-stride { 0%,100% { transform: translateY(0px) rotate(3deg); } 50% { transform: translateY(-7px) rotate(5deg) scaleX(1.03); } }
@@ -486,6 +496,7 @@ export default function MonsterPage() {
         .mon-multi-banner, .mon-join-btn, .mon-multi-banner * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
       }
     `}</style>
+    </>
   )
 
   if (loading && view === 'stages') {
@@ -874,23 +885,27 @@ export default function MonsterPage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-indigo-100 via-purple-100 to-pink-100 p-4">
         {styles}
-        <div className="bg-white rounded-3xl shadow-2xl border-4 border-amber-300 p-7 max-w-md w-full text-center space-y-4" style={{ animation: 'mon-pop .5s ease-out' }}>
-          <div className="text-6xl">{summary.won ? (summary.perfect ? '🏆' : '🎉') : '💪'}</div>
+        <ResultConfetti active={Boolean(summary.won)} count={summary.perfect ? 72 : 44} />
+        <div
+          className="bg-white rounded-3xl shadow-2xl border-4 border-amber-300 p-7 max-w-md w-full text-center space-y-4"
+          style={{ animation: summary.perfect ? 'mon-pop .5s ease-out, mr-glow 1.6s ease-in-out .5s infinite' : 'mon-pop .5s ease-out' }}
+        >
+          <div className="text-7xl" style={{ animation: 'mr-hero .9s ease-out both' }}>{summary.won ? (summary.perfect ? '🏆' : '🎉') : '💪'}</div>
           <h2 className="text-2xl font-black text-gray-800">
             {summary.won ? (summary.perfect ? 'สุดยอด! ไม่พลาดเลย' : `ปราบ ${stage?.name} สำเร็จ!`) : 'ไม่เป็นไร ลองใหม่ได้!'}
           </h2>
           {levelUp && <p className="text-sm font-black text-purple-600 animate-bounce">🆙 เลเวลอัปแล้ว!</p>}
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-2xl bg-emerald-50 py-2">
-              <p className="text-lg font-black text-emerald-700">{summary.correct}</p>
+              <p className="text-lg font-black text-emerald-700"><CountUp to={summary.correct} /></p>
               <p className="text-[10px] font-bold text-gray-500">ตอบถูก</p>
             </div>
             <div className="rounded-2xl bg-sky-50 py-2">
-              <p className="text-lg font-black text-sky-700">{summary.accuracy}%</p>
+              <p className="text-lg font-black text-sky-700"><CountUp to={summary.accuracy} />%</p>
               <p className="text-[10px] font-bold text-gray-500">แม่นยำ</p>
             </div>
             <div className="rounded-2xl bg-orange-50 py-2">
-              <p className="text-lg font-black text-orange-700">x{summary.max_combo}</p>
+              <p className="text-lg font-black text-orange-700">x<CountUp to={summary.max_combo} /></p>
               <p className="text-[10px] font-bold text-gray-500">คอมโบสูงสุด</p>
             </div>
           </div>
@@ -900,7 +915,7 @@ export default function MonsterPage() {
             </p>
           )}
           <div className="rounded-2xl bg-amber-50 border border-amber-200 py-3 space-y-1">
-            <p className="text-xl font-black text-amber-700">+{summary.coins} <CoinIcon className="w-6 h-6 inline-block align-text-bottom" />   +{summary.xp} ✨ XP</p>
+            <p className="text-xl font-black text-amber-700">+<CountUp to={summary.coins} ms={1200} /> <CoinIcon className="w-6 h-6 inline-block align-text-bottom" />   +<CountUp to={summary.xp} ms={1200} /> ✨ XP</p>
           </div>
           <div className="grid grid-cols-1 gap-2 pt-1">
             <button
@@ -934,10 +949,10 @@ export default function MonsterPage() {
   }
 
   const hpMax = stage?.hp || 1
-  const hpPct = Math.max(0, Math.round((hpLeft / hpMax) * 100))
-  const runnerPct = Math.min(82, Math.max(4, Math.round(((hpMax - hpLeft) / hpMax) * 82)))
+  const progress = Math.min(1, Math.max(0, (hpMax - hpLeft) / hpMax))
   const timePct = stage ? Math.max(0, Math.min(100, (timeLeft / stage.seconds) * 100)) : 0
   const lowTime = timePct < 25
+  const dangerLevel = Math.max(0, Math.min(1, (30 - timePct) / 30))
   const isChoice = stage?.input_mode === 'choice' && !isPrimeBool && !isPoly
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
   const polyParts = input.split(' ')
@@ -965,57 +980,33 @@ export default function MonsterPage() {
         </div>
       </div>
 
-      {/* สนามแข่งลู่วิ่งพุ่งหาอสูร (ตัวละครเต็มตัวไร้กรอบ) */}
-      <div className="relative mx-3 mt-2.5 rounded-3xl bg-gradient-to-b from-sky-100/90 to-emerald-200/90 border-2 border-white shadow-inner px-4 pt-3 pb-2 overflow-visible">
-        <div className="flex items-center justify-between gap-3 mb-2">
-          <span className="text-xs font-black text-emerald-900 bg-white/80 px-2.5 py-0.5 rounded-full">🚩 จุดสตาร์ท</span>
-          <div className="flex-1 max-w-xs">
-            <p className="text-[11px] font-black text-gray-700 text-center truncate">{stage?.name}</p>
-            <div className="mt-1 h-3 rounded-full bg-white/80 overflow-hidden border border-rose-200">
-              <div className="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500" style={{ width: `${hpPct}%` }} />
+      {/* สนามวิ่งพุ่งหาอสูร: วิ่งเร่ง-ชะลอจริง ฉากเลื่อน ปีศาจรอที่เส้นชัยขวาสุด จบเกมวิ่งชนปีศาจ */}
+      <div className="mx-3 mt-2.5">
+        <RaceTrack
+          key={raceKey}
+          ref={trackRef}
+          variant="solo"
+          racers={[{ id: 'me', user: student, name: student?.display_name || '', isMe: true, target: progress }]}
+          monsterEmoji={stage?.emoji || '👹'}
+          monsterName={stage?.name}
+          hp={{ left: hpLeft, max: hpMax }}
+          combo={combo}
+          danger={feedback ? 0 : dangerLevel}
+          onSfx={(n) => sfx(n)}
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-black text-emerald-900 bg-white/85 px-2 py-0.5 rounded-full shrink-0">🚩 {Math.round(progress * 100)}%</span>
+            <div className="flex-1 h-1.5 rounded-full bg-white/60 overflow-hidden">
+              <div className="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-all duration-700" style={{ width: `${progress * 100}%` }} />
             </div>
-            <p className="text-[10px] font-black text-gray-600 text-center mt-0.5">
-              ระยะทางถึงเส้นชัย {Math.min(100, Math.round(((hpMax - hpLeft) / hpMax) * 100))}% • HP อสูร {hpLeft}/{hpMax}
-            </p>
+            <span className="text-sm leading-none shrink-0">{stage?.emoji}</span>
           </div>
-          <div className="relative flex flex-col items-center">
-            <div key={`m${hitKey}`} className="text-5xl leading-none" style={{ animation: feedback?.correct ? 'mon-shake .45s' : 'mon-bob 2s ease-in-out infinite' }}>
-              {stage?.emoji}
-            </div>
-            {feedback?.correct && (
-              <span
-                className={`absolute -top-3 left-1/2 -translate-x-1/2 font-black whitespace-nowrap ${feedback.crit ? 'text-orange-600 text-lg' : 'text-rose-600 text-base'}`}
-                style={{ animation: 'mon-float .9s ease-out forwards' }}
-              >
-                {feedback.crit ? '💥 -' : '-'}
-                {feedback.damage}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="relative h-24 mt-1 border-b-4 border-dashed border-emerald-600/40">
-          <div
-            key={`runner-${hitKey}`}
-            className="absolute bottom-0 transition-all duration-700 ease-out"
-            style={{ left: `${runnerPct}%` }}
-          >
-            <RunnerAvatar
-              user={student}
-              running={true}
-              dashed={Boolean(feedback?.correct)}
-              stumbled={Boolean(feedback && !feedback.correct)}
-              turbo={combo >= 3}
-            />
-          </div>
-        </div>
-
-        {feedback && !feedback.correct && <div className="absolute inset-0 rounded-3xl bg-red-500 pointer-events-none" style={{ animation: 'mon-flash .6s ease-out forwards' }} />}
+        </RaceTrack>
       </div>
 
       {/* หลอดเวลา */}
       <div className="mx-3 mt-2.5 h-2.5 rounded-full bg-white/80 overflow-hidden">
-        <div className={`h-full transition-[width] duration-100 ${lowTime ? 'bg-red-500' : 'bg-emerald-500'}`} style={{ width: `${timePct}%` }} />
+        <div className={`h-full transition-[width] duration-100 ${lowTime ? 'bg-red-500 animate-pulse' : timePct < 50 ? 'bg-amber-400' : 'bg-emerald-500'}`} style={{ width: `${timePct}%` }} />
       </div>
 
       {/* โจทย์ */}
