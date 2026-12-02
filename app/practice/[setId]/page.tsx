@@ -653,7 +653,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
             <div className="space-y-3">
               <div className="flex justify-between items-center">
                 <label className="block text-xs font-bold text-gray-500">
-                  {isMulti ? '☑️ เลือกคำตอบที่ถูกต้อง (เลือกได้มากกว่า 1 ข้อ)' : 'คำตอบของคุณ:'}
+                  {isMulti ? '☑️ เลือกคำตอบที่ถูกต้อง (อาจจะมากกว่า 1 ข้อ)' : 'คำตอบของคุณ:'}
                 </label>
                 <button
                   type="button"
