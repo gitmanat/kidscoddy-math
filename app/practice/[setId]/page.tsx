@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase'
 import confetti from 'canvas-confetti'
 import 'katex/dist/katex.min.css'
 import { InlineMath } from 'react-katex'
+import RenderMathText from '@/components/RenderMathText'
 import { checkAnswer, answerToTex } from '@/lib/answerMath'
 import { isMultiChoice, parseChoices, normalizeMulti, toMultiString, checkMultiAnswer, circled } from '@/lib/multiChoice'
 import SosChatDrawer, { type SosChatDrawerHandle } from '@/components/SosChatDrawer'
@@ -633,9 +634,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
             {/* โจทย์คำถาม รองรับ LaTeX */}
             <div className="text-lg md:text-xl font-extrabold text-gray-800 leading-relaxed">
-              {currentProb.question_text.split('$').map((part: string, i: number) =>
-                i % 2 === 1 ? <InlineMath key={i} math={part} /> : <span key={i}>{part}</span>
-              )}
+              <RenderMathText text={currentProb.question_text} />
             </div>
 
             {/* 🖼️ แสดงรูปภาพประกอบโจทย์ (ถ้ามี) */}
@@ -695,9 +694,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                           </span>
                           <span className="text-xl font-black text-purple-700 shrink-0">{circled(n)}</span>
                           <span className="flex-1 min-w-0 text-base font-bold text-gray-800 leading-relaxed">
-                            {choiceText.split('$').map((part: string, k: number) =>
-                              k % 2 === 1 ? <InlineMath key={k} math={part} /> : <span key={k}>{part}</span>
-                            )}
+                            <RenderMathText text={choiceText} inline />
                           </span>
                         </button>
                       )
@@ -812,24 +809,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
             {results[currentProb.id]?.showSolution && currentProb.solution_text && (
               <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-amber-900 text-sm space-y-2">
                 <span className="font-extrabold block mb-1">💡 วิธีทำละเอียด:</span>
-                {currentProb.solution_text
-                  .replace(/\\n/g, '\n')
-                  .split('\n')
-                  .map((line: string, lineIdx: number) => (
-                    <div key={lineIdx}>
-                      {line.includes('$') ? (
-                        line.split('$').map((part: string, pIdx: number) =>
-                          pIdx % 2 === 1 ? (
-                            <InlineMath key={pIdx} math={part} />
-                          ) : (
-                            <span key={pIdx}>{part}</span>
-                          )
-                        )
-                      ) : (
-                        <span>{line}</span>
-                      )}
-                    </div>
-                  ))}
+                <RenderMathText text={currentProb.solution_text} className="space-y-1" />
               </div>
             )}
 
@@ -1017,7 +997,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
               </div>
 
               <div className="p-3 bg-indigo-50/60 rounded-2xl border border-indigo-100 text-xs text-indigo-900 font-bold">
-                📌 โจทย์ข้อนี้: {currentProb.question_text}
+                📌 โจทย์ข้อนี้: {String(currentProb.question_text).replace(/\\n/g, ' ').replace(/\s+/g, ' ').slice(0, 200)}
               </div>
 
               <textarea
