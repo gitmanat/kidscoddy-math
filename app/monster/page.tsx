@@ -471,6 +471,20 @@ export default function MonsterPage() {
       @keyframes mon-flash { 0% { opacity: .55; } 100% { opacity: 0; } }
       @keyframes mon-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
       @keyframes mon-pop { 0% { transform: scale(.7); opacity: 0; } 70% { transform: scale(1.05); } 100% { transform: scale(1); opacity: 1; } }
+      @keyframes mon-bg-move { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
+      @keyframes mon-glow { 0%,100% { box-shadow: 0 0 0 0 rgba(250,204,21,.75), 0 8px 24px rgba(168,85,247,.45); } 50% { box-shadow: 0 0 0 14px rgba(250,204,21,0), 0 8px 34px rgba(236,72,153,.7); } }
+      @keyframes mon-btn-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+      @keyframes mon-blink { 0%,100% { background-color: #fde047; color: #7e22ce; } 50% { background-color: #ffffff; color: #db2777; } }
+      @keyframes mon-shine { 0% { transform: translateX(-130%) skewX(-20deg); } 55%,100% { transform: translateX(330%) skewX(-20deg); } }
+      @keyframes mon-wiggle { 0%,100% { transform: rotate(-10deg) scale(1); } 50% { transform: rotate(10deg) scale(1.18); } }
+      @keyframes mon-point { 0%,100% { transform: translateX(0); } 50% { transform: translateX(7px); } }
+      @keyframes mon-twinkle { 0%,100% { opacity: .2; transform: scale(.6) rotate(0); } 50% { opacity: 1; transform: scale(1.3) rotate(20deg); } }
+      @keyframes mon-ribbon { 0%,100% { transform: rotate(-8deg) scale(1); } 50% { transform: rotate(-4deg) scale(1.1); } }
+      .mon-multi-banner { background-size: 250% 250%; animation: mon-bg-move 5s ease infinite, mon-glow 1.8s ease-in-out infinite; }
+      .mon-join-btn { animation: mon-btn-pulse 1s ease-in-out infinite, mon-blink 1.2s steps(1) infinite; }
+      @media (prefers-reduced-motion: reduce) {
+        .mon-multi-banner, .mon-join-btn, .mon-multi-banner * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+      }
     `}</style>
   )
 
@@ -502,17 +516,48 @@ export default function MonsterPage() {
           {error && <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700">{error}</div>}
 
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="เล่นกับเพื่อน เข้าห้อง"
             onClick={() => router.push('/monster/multi')}
-            className="rounded-3xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 p-4 text-white shadow-lg cursor-pointer hover:scale-[1.01] transition flex items-center justify-between gap-3"
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') router.push('/monster/multi') }}
+            className="mon-multi-banner relative overflow-hidden rounded-[2rem] bg-gradient-to-r from-fuchsia-500 via-purple-600 to-indigo-600 border-4 border-yellow-300 p-5 sm:p-6 text-white cursor-pointer hover:scale-[1.02] active:scale-[0.98] transition-transform"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="text-3xl shrink-0">👥</div>
-              <div className="min-w-0">
-                <p className="text-sm font-black">เล่นกับเพื่อน!</p>
-                <p className="text-[11px] font-bold text-purple-100">⚔️ แข่งกัน โจทย์ชุดเดียวกันพร้อมกัน • 🤝 ช่วยกันสู้ อสูรตัวเดียว รางวัลเท่ากันทุกคน</p>
+            {/* แสงวิ่งผ่านแบนเนอร์ */}
+            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-1/5 bg-white/30 blur-sm" style={{ animation: 'mon-shine 2.8s ease-in-out infinite' }} />
+            {/* ดาวระยิบระยับ */}
+            <span aria-hidden="true" className="pointer-events-none absolute top-2 left-[38%] text-xl" style={{ animation: 'mon-twinkle 1.6s ease-in-out infinite' }}>✨</span>
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-2 left-[52%] text-lg" style={{ animation: 'mon-twinkle 2s ease-in-out .5s infinite' }}>⭐</span>
+            <span aria-hidden="true" className="pointer-events-none absolute top-3 right-[30%] text-base hidden sm:block" style={{ animation: 'mon-twinkle 1.8s ease-in-out 1s infinite' }}>✨</span>
+
+            {/* ป้ายมันส์ๆ */}
+            <span
+              className="absolute -top-0 -left-0 px-3 py-1 rounded-br-2xl bg-yellow-300 text-rose-600 text-[11px] font-black shadow"
+              style={{ animation: 'mon-ribbon 1.2s ease-in-out infinite', transformOrigin: 'top left' }}
+            >
+              🔥 สนุกสุดๆ!
+            </span>
+
+            <div className="relative flex items-center justify-between gap-3 mt-3">
+              <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                <div className="text-5xl sm:text-6xl shrink-0 drop-shadow-lg" style={{ animation: 'mon-wiggle 1s ease-in-out infinite' }}>👥</div>
+                <div className="min-w-0">
+                  <p className="text-xl sm:text-2xl font-black leading-tight drop-shadow-md">เล่นกับเพื่อน!</p>
+                  <p className="text-xs sm:text-sm font-black text-yellow-200 mt-0.5">⚔️ แข่งกัน ใครเก่งกว่า?</p>
+                  <p className="text-xs sm:text-sm font-black text-yellow-200">🤝 ช่วยกันสู้อสูรตัวเดียว</p>
+                  <p className="text-[10px] sm:text-[11px] font-bold text-purple-100 mt-1">โจทย์ชุดเดียวกันพร้อมกัน • รางวัลเท่ากันทุกคน 🪙</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <span aria-hidden="true" className="text-2xl sm:text-3xl" style={{ animation: 'mon-point .7s ease-in-out infinite' }}>👉</span>
+                <span className="mon-join-btn relative overflow-hidden inline-flex flex-col items-center justify-center px-4 sm:px-6 py-3 rounded-2xl text-sm sm:text-base font-black shadow-xl border-2 border-white whitespace-nowrap">
+                  <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-white/60" style={{ animation: 'mon-shine 1.8s ease-in-out infinite' }} />
+                  <span className="relative">🚪 เข้าห้อง!</span>
+                  <span className="relative text-[10px] font-black opacity-80">กดเลย →</span>
+                </span>
               </div>
             </div>
-            <span className="px-4 py-2 rounded-2xl bg-white text-purple-700 text-xs font-black shrink-0">เข้าห้อง →</span>
           </div>
 
           {student && (

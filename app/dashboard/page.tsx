@@ -473,6 +473,9 @@ export default function StudentDashboard() {
   const [todayStr, setTodayStr] = useState('')
   const [selectedDate, setSelectedDate] = useState('')
   const [viewMode, setViewMode] = useState<'day' | 'backlog'>('day')
+  // แจ้งเด็กว่าระบบดึงงานวันอื่นมาให้เอง (เพราะวันนี้ไม่มีการบ้าน)
+  const [autoNotice, setAutoNotice] = useState<'backlog' | 'upcoming' | null>(null)
+  const autoPickedRef = useRef(false)
   const [unreadCount, setUnreadCount] = useState(0)
 
   // ---- Streak / กล่องของขวัญ ----
@@ -926,7 +929,27 @@ export default function StudentDashboard() {
     setSelectedDate(d)
     setViewMode('day')
     setShowAllSets(false)
+    setAutoNotice(null)
   }
+
+  // ถ้าวันนี้ไม่มีการบ้านเลย → ดึงงานวันอื่นที่ยังไม่ได้ทำมาแสดงให้อัตโนมัติ (ทำครั้งเดียวตอนเปิดหน้า)
+  // 1) งานค้างจากวันก่อนๆ  2) ถ้าไม่มีค้าง → วันข้างหน้าที่ใกล้ที่สุดที่ยังไม่ได้ทำ
+  useEffect(() => {
+    if (loading || !todayStr || autoPickedRef.current) return
+    autoPickedRef.current = true
+    if ((dateSummary[todayStr]?.total || 0) > 0) return
+    if (backlogSets.length > 0) {
+      setViewMode('backlog')
+      setAutoNotice('backlog')
+      return
+    }
+    const nextPending = sortedDates.find((d) => d > todayStr && dateSummary[d].perfect < dateSummary[d].total)
+    if (nextPending) {
+      setSelectedDate(nextPending)
+      setAutoNotice('upcoming')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, todayStr, dateSummary, backlogSets, sortedDates])
 
   const filteredProblemSets = useMemo(() => {
     let list: any[]
@@ -1356,9 +1379,23 @@ export default function StudentDashboard() {
               <p className="text-sm text-gray-500">ภารกิจของวันนี้ขึ้นให้อัตโนมัติ เลือกดูการบ้านวันอื่นย้อนหลังหรือล่วงหน้าได้ด้านล่าง</p>
             </div>
             <span className="text-xs font-bold px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full">
-              {viewMode === 'backlog' ? 'ภารกิจค้างทั้งหมด' : 'พบในวันนี้'} {filteredProblemSets.length} ชุด
+              {viewMode === 'backlog' ? 'ภารกิจค้างทั้งหมด' : activeDate === todayStr ? 'พบในวันนี้' : 'พบในวันที่เลือก'} {filteredProblemSets.length} ชุด
             </span>
           </div>
+
+          {autoNotice && (
+            <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200">
+              <span className="text-3xl shrink-0">📭</span>
+              <div className="min-w-0">
+                <p className="text-sm font-black text-sky-900">วันนี้ไม่มีการบ้านใหม่!</p>
+                <p className="text-xs font-bold text-sky-700">
+                  {autoNotice === 'backlog'
+                    ? 'เลยดึงภารกิจที่ยังไม่ได้ทำจากวันก่อนๆ มาให้แล้ว ลุยตามเก็บให้ครบเลย 💪'
+                    : 'เลยพาไปดูการบ้านวันถัดไปที่ยังไม่ได้ทำ จะได้ทำล่วงหน้าก่อนใคร 🚀'}
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="bg-white/95 backdrop-blur-sm p-5 md:p-6 rounded-3xl shadow-sm border border-indigo-100 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1419,7 +1456,9 @@ export default function StudentDashboard() {
             <div>
               <div className="flex justify-between items-center text-xs font-bold mb-1.5">
                 <span className="text-gray-600">
-                  {daySummary.total > 0
+                  {viewMode === 'backlog'
+                    ? `📌 งานค้าง ${backlogSets.length} ชุด จาก ${backlogDayCount} วัน`
+                    : daySummary.total > 0
                     ? `ทำเต็ม 100% แล้ว ${daySummary.perfect} / ${daySummary.total} ชุด`
                     : 'ไม่มีการบ้านในวันที่เลือก'}
                 </span>
@@ -1589,6 +1628,11 @@ export default function StudentDashboard() {
                         </div>
                       </div>
 
+                      {viewMode === 'backlog' && getSetDate(set) && (
+                        <span className="inline-block mb-2 px-3 py-1 bg-black/25 text-white text-[11px] font-black rounded-full">
+                          📅 การบ้านวันที่ {formatThaiDate(getSetDate(set), { weekday: 'short', day: 'numeric', month: 'short' })}
+                        </span>
+                      )}
                       <h3 className={`text-xl md:text-2xl font-black mb-2 ${isPerfect ? 'text-gray-800' : 'text-white'}`}>
                         {set.title}
                       </h3>
