@@ -36,6 +36,7 @@ const hash = (s: string) => {
   return Math.abs(h)
 }
 const CONF = ['#f43f5e', '#f59e0b', '#10b981', '#3b82f6', '#a855f7', '#ec4899', '#facc15', '#22d3ee']
+const RAINBOW = ['#f472b6', '#facc15', '#34d399', '#60a5fa', '#a78bfa']
 
 /* ───────────────────────── SFX (WebAudio) ───────────────────────── */
 
@@ -53,9 +54,23 @@ export type SfxName =
   | 'tick'
   | 'go'
   | 'combo'
+  | 'fever'
 
 export function playSfx(ctx: AudioContext | null, enabled: boolean, name: SfxName, n = 0) {
   if (!enabled || !ctx) return
+  // มีไฟล์เสียงจริง (public/sounds/monster) -> ใช้ไฟล์นั้นแทนเสียงสังเคราะห์
+  const smp = SAMPLES[name]
+  if (smp) {
+    const src = ctx.createBufferSource()
+    src.buffer = smp
+    src.playbackRate.value = name === 'ding' ? Math.pow(2, Math.min(Math.max(n, 0), 12) / 12) : 1
+    const g = ctx.createGain()
+    g.gain.value = 0.9
+    src.connect(g)
+    g.connect(ctx.destination)
+    src.start()
+    return
+  }
   const now = ctx.currentTime
   const tone = (f: number, len: number, type: OscillatorType = 'sine', vol = 0.06, delay = 0, slideTo?: number) => {
     const t0 = now + delay
@@ -150,6 +165,197 @@ export function playSfx(ctx: AudioContext | null, enabled: boolean, name: SfxNam
     case 'combo':
       ;[784, 988, 1175, 1568].forEach((f, i) => tone(f, 0.1, 'sine', 0.05, i * 0.06))
       break
+    case 'fever':
+      tone(300, 0.5, 'sawtooth', 0.04, 0, 1800)
+      noise(0.5, 0.06, 0, 400, 5000, 1, 'bandpass')
+      ;[523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, 0.16, 'triangle', 0.06, 0.1 + i * 0.07))
+      break
+  }
+}
+
+/* ───────────────────────── ไฟล์เสียงจริง (ถ้ามี) + เพลงพื้นหลัง ───────────────────────── */
+
+const SAMPLES: Record<string, AudioBuffer> = {}
+let samplesState: 'idle' | 'loading' = 'idle'
+
+/**
+ * ถ้ามี public/sounds/monster/manifest.json (เช่น {"hit":"hit.mp3","ko":"ko.ogg","music":"bgm.mp3"})
+ * จะโหลดไฟล์เสียงจริงมาใช้แทนเสียงสังเคราะห์ ชื่อที่รองรับ: ding buzz whoosh hit crit ko win lose
+ * overtake overtaken tick go combo fever และ music (เพลงวนลูป) — ไม่มี manifest = ใช้เสียงสังเคราะห์ตามเดิม
+ */
+export function preloadSamples(ctx: AudioContext | null, base = '/sounds/monster/') {
+  if (!ctx || samplesState !== 'idle') return
+  samplesState = 'loading'
+  fetch(`${base}manifest.json`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((m: Record<string, string> | null) => {
+      if (!m) return
+      Object.entries(m).forEach(async ([name, file]) => {
+        try {
+          const r = await fetch(`${base}${file}`)
+          if (!r.ok) return
+          SAMPLES[name] = await ctx.decodeAudioData(await r.arrayBuffer())
+        } catch {}
+      })
+    })
+    .catch(() => {})
+}
+
+export type Music = {
+  start: (key?: number | string) => void
+  stop: (fade?: number) => void
+  /** 0 โล่ง · 1 ปกติ · 2 FEVER (เครื่องดนตรีเต็ม จังหวะเร็วขึ้น) */
+  setLevel: (l: 0 | 1 | 2) => void
+  /** 0..1 เวลาใกล้หมด -> จังหวะเร่งขึ้น */
+  setDanger: (d: number) => void
+}
+
+type Theme = { root: number; bpm: number; minor: boolean; prog: number[] }
+const THEMES: Theme[] = [
+  { root: 57, bpm: 128, minor: false, prog: [0, 5, 7, 5] }, // ผจญภัยสดใส
+  { root: 55, bpm: 140, minor: true, prog: [0, 8, 5, 7] }, // ลึกลับ ลุ้น
+  { root: 60, bpm: 124, minor: false, prog: [0, 7, 9, 5] }, // ร่าเริง
+  { root: 52, bpm: 146, minor: true, prog: [0, 3, 8, 7] }, // บอสสายโหด
+]
+
+/** เพลงพื้นหลังสังเคราะห์สด (เบส กลอง อาร์เป็จโจ ทำนอง) แต่ละด่านได้ธีมต่างกัน */
+export function createMusic(getCtx: () => AudioContext | null, isOn: () => boolean): Music {
+  let timer: any = null
+  let bus: GainNode | null = null
+  let fileSrc: AudioBufferSourceNode | null = null
+  let step = 0
+  let nextT = 0
+  let theme = THEMES[0]
+  let level: 0 | 1 | 2 = 1
+  let danger = 0
+  let seed = 0
+  let noiseBuf: AudioBuffer | null = null
+  const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12)
+
+  const voice = (ctx: AudioContext, f: number, t: number, len: number, type: OscillatorType, vol: number, slideTo?: number) => {
+    if (!bus) return
+    const o = ctx.createOscillator()
+    const g = ctx.createGain()
+    o.type = type
+    o.frequency.setValueAtTime(f, t)
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + len)
+    g.gain.setValueAtTime(vol, t)
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len)
+    o.connect(g)
+    g.connect(bus)
+    o.start(t)
+    o.stop(t + len + 0.02)
+  }
+  const hit = (ctx: AudioContext, t: number, len: number, vol: number, freq: number, type: BiquadFilterType) => {
+    if (!bus) return
+    if (!noiseBuf) {
+      noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.25), ctx.sampleRate)
+      const d = noiseBuf.getChannelData(0)
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1
+    }
+    const src = ctx.createBufferSource()
+    src.buffer = noiseBuf
+    const f = ctx.createBiquadFilter()
+    f.type = type
+    f.frequency.value = freq
+    const g = ctx.createGain()
+    g.gain.setValueAtTime(vol, t)
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len)
+    src.connect(f)
+    f.connect(g)
+    g.connect(bus)
+    src.start(t)
+    src.stop(t + len + 0.02)
+  }
+
+  const playStep = (ctx: AudioContext, s16: number, t: number, spb: number) => {
+    const bar = Math.floor(s16 / 16) % theme.prog.length
+    const s = s16 % 16
+    const chord = theme.root + theme.prog[bar]
+    const third = theme.minor ? 3 : 4
+    // กลอง
+    if (s % 4 === 0) voice(ctx, 150, t, 0.13, 'sine', 0.2, 45)
+    if (level >= 1 && (s === 4 || s === 12)) hit(ctx, t, 0.1, 0.05, 1800, 'bandpass')
+    if (level >= 2 ? s % 2 === 0 : level >= 1 && s % 4 === 2) hit(ctx, t, 0.04, level >= 2 ? 0.02 : 0.012, 7000, 'highpass')
+    // เบส
+    if (s === 0 || s === 3 || s === 6 || s === 8 || s === 11 || s === 14) voice(ctx, mtof(chord - 12), t, spb * 1.7, 'triangle', 0.1)
+    // อาร์เป็จโจ
+    if (level >= 1 && s % 2 === 0) {
+      const tones = [0, third, 7, 12]
+      voice(ctx, mtof(chord + 12 + tones[(s / 2 + bar) % 4]), t, spb * 1.4, 'square', 0.02)
+    }
+    // ทำนองหลัก (ตอน FEVER)
+    if (level >= 2 && s % 4 === 0) {
+      const sc = theme.minor ? [0, 3, 5, 7, 10] : [0, 2, 4, 7, 9]
+      const idx = ((seed >> bar) + s * 7 + bar * 5) % sc.length
+      voice(ctx, mtof(chord + 24 + sc[idx]), t, spb * 3, 'square', 0.028)
+    }
+  }
+
+  const sched = () => {
+    const ctx = getCtx()
+    if (!ctx || !bus) return
+    const spb = 60 / (theme.bpm * (1 + danger * 0.12 + (level >= 2 ? 0.06 : 0))) / 4
+    if (nextT < ctx.currentTime - 0.3) nextT = ctx.currentTime + 0.05
+    while (nextT < ctx.currentTime + 0.2) {
+      playStep(ctx, step, nextT, spb)
+      nextT += spb
+      step++
+    }
+  }
+
+  const stop = (fade = 0.5) => {
+    const ctx = getCtx()
+    clearInterval(timer)
+    timer = null
+    const b = bus
+    const f = fileSrc
+    bus = null
+    fileSrc = null
+    if (!b || !ctx) return
+    b.gain.cancelScheduledValues(ctx.currentTime)
+    b.gain.setValueAtTime(b.gain.value, ctx.currentTime)
+    b.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + fade)
+    setTimeout(() => {
+      try {
+        f?.stop()
+      } catch {}
+      b.disconnect()
+    }, fade * 1000 + 120)
+  }
+
+  return {
+    start(key) {
+      const ctx = getCtx()
+      if (!ctx || !isOn()) return
+      ctx.resume?.()
+      stop(0.15)
+      seed = typeof key === 'number' ? Math.abs(Math.floor(key)) : hash(String(key ?? 0))
+      theme = THEMES[seed % THEMES.length]
+      bus = ctx.createGain()
+      bus.gain.setValueAtTime(0.0001, ctx.currentTime)
+      bus.gain.linearRampToValueAtTime(0.55, ctx.currentTime + 0.8)
+      bus.connect(ctx.destination)
+      if (SAMPLES.music) {
+        const src = ctx.createBufferSource()
+        src.buffer = SAMPLES.music
+        src.loop = true
+        src.connect(bus)
+        src.start()
+        fileSrc = src
+      } else {
+        step = 0
+        nextT = ctx.currentTime + 0.1
+        timer = setInterval(sched, 40)
+      }
+    },
+    stop,
+    setLevel(l) {
+      level = l
+    },
+    setDanger(d) {
+      danger = Math.max(0, Math.min(1, d))
+    },
   }
 }
 
@@ -342,6 +548,8 @@ export function RaceStyles() {
       @keyframes mr-caret{0%,49%{opacity:1}50%,100%{opacity:0}}
       @keyframes mr-nudge{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(99,102,241,.55)}50%{transform:scale(1.07);box-shadow:0 0 0 8px rgba(99,102,241,0)}}
       @keyframes mr-point{0%,100%{transform:translateX(0)}50%{transform:translateX(4px)}}
+      @keyframes mr-fever{0%{background-position:0% 0}100%{background-position:300% 0}}
+      .mr-freeze .mr-run,.mr-freeze .mr-monster{animation-play-state:paused}
       .mr-run{transform-origin:50% 100%;animation:mr-stride var(--stride,.42s) ease-in-out var(--dly,0s) infinite}
       .mr-run[data-fx="stumble"]{animation:mr-stumble .5s ease-out 0s both}
       .mr-run[data-fx="attack"]{animation:mr-attack .42s ease-out 0s both}
@@ -534,6 +742,8 @@ type RaceTrackProps = {
   combo?: number
   /** 0..1 ความกดดันจากเวลาที่เหลือน้อย */
   danger?: number
+  /** โหมด FEVER: ฉากสีรุ้ง ออร่า ฉากเลื่อนเร็วขึ้น (เป็นเอฟเฟกต์ภาพล้วน ไม่กระทบคะแนน) */
+  fever?: boolean
   onSfx?: (n: SfxName) => void
   children?: ReactNode
 }
@@ -662,7 +872,7 @@ type RS = { x: number; v: number; boost: number; push: number; level: number; du
 type Fin = { kind: 'win' | 'lose'; winnerId: string; t: number; hit: boolean; confetti: number; fw: number }
 
 export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTrack(props, ref) {
-  const { variant, racers, monsterEmoji, monsterName, hp, combo = 0, danger = 0, children } = props
+  const { variant, racers, monsterEmoji, monsterName, hp, combo = 0, danger = 0, fever = false, children } = props
   const propsRef = useRef(props)
   propsRef.current = props
 
@@ -694,6 +904,7 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
       fin: null as Fin | null,
       reduced: false,
       rt: 0 as any,
+      hitStop: 0, slow: 0, zoom: 1, zoomTarget: 1, frozen: false, feverT: 0,
       ctx: null as CanvasRenderingContext2D | null,
     }),
     []
@@ -773,6 +984,9 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
     setMfx((p) => (p.k === 'ko' || p.k === 'lunge' ? p : { k: 'hurt', key: p.key + 1 }))
     setTimeout(() => setMfx((p) => (p.k === 'hurt' || p.k === 'taunt' ? { ...p, k: 'idle' } : p)), 520)
     if (!G.reduced) G.shake = Math.max(G.shake, crit ? 1 : 0.4)
+    // hit-stop: ภาพค้างแวบเดียวให้รู้สึกว่าตีหนัก + กล้องกระแทกเข้า
+    G.hitStop = Math.max(G.hitStop, crit ? 0.09 : 0.05)
+    if (!G.reduced) G.zoom = Math.max(G.zoom, crit ? 1.06 : 1.03)
     pop(damage != null && damage > 0 ? `-${damage}` : '💥', !!crit)
     pr.onSfx?.(crit ? 'crit' : 'hit')
     if (pr.hp) setShown(pr.hp)
@@ -791,6 +1005,15 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
       })
     }
     if (!G.reduced) G.shake = 1.4
+    // ตีครั้งสุดท้าย: ค้างภาพ -> สโลว์โมชั่น -> ซูมกล้องเข้าหาปีศาจ
+    G.hitStop = 0.16
+    G.slow = 0.9
+    if (!G.reduced) {
+      G.zoomTarget = 1.16
+      setTimeout(() => {
+        G.zoomTarget = 1
+      }, 1600)
+    }
     setMfx((p) => ({ k: 'ko', key: p.key + 1 }))
     setFlash((f) => ({ key: (f?.key || 0) + 1, color: 'rgba(255,255,255,.8)' }))
     pr.onSfx?.('ko')
@@ -923,7 +1146,20 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
 
     const loop = (ts: number) => {
       raf = requestAnimationFrame(loop)
-      const dt = Math.min(0.05, Math.max(0.001, (ts - last) / 1000))
+      const rdt = Math.min(0.05, Math.max(0.001, (ts - last) / 1000))
+      let dt = rdt
+      if (G.hitStop > 0) {
+        G.hitStop -= rdt
+        dt = 0
+      } else if (G.slow > 0) {
+        G.slow -= rdt
+        dt = rdt * 0.35
+      }
+      const frozen = G.hitStop > 0
+      if (frozen !== G.frozen) {
+        G.frozen = frozen
+        stageRef.current?.classList.toggle('mr-freeze', frozen)
+      }
       last = ts
       const pr = propsRef.current
       const g = geoRef.current
@@ -1014,14 +1250,25 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
           P.add({
             x: cx - vw * 0.45, y: fy - rnd(8, AV_H * g.S * 0.7), vx: -rnd(60, 140), vy: rnd(-70, -10),
             max: 0.4, size: rnd(3, big ? 7 : 5) * Math.max(0.8, g.S), grow: -8, kind: 'dot',
-            color: pick(['#fb923c', '#f97316', '#fde047', '#ef4444']),
+            color: pr.fever ? pick(RAINBOW) : pick(['#fb923c', '#f97316', '#fde047', '#ef4444']),
           })
         }
+        // FEVER: ออร่าหลากสี ดาวระยิบรอบตัว
+        if (isMeLike && pr.fever && running && !G.reduced) {
+          if (Math.random() < 0.55) {
+            P.add({ x: cx + rnd(-vw * 0.45, vw * 0.45), y: fy - rnd(0, AV_H * g.S), vx: rnd(-25, 25), vy: -rnd(40, 120), kind: 'star', size: rnd(4, 8), color: pick(RAINBOW), max: 0.6, vr: rnd(-5, 5) })
+          }
+          G.feverT += dt
+          if (G.feverT > 0.45) {
+            G.feverT = 0
+            P.add({ x: cx, y: fy - AV_H * g.S * 0.4, kind: 'ring', size: 10, grow: 150 * g.S, max: 0.5, color: pick(RAINBOW) })
+          }
+        }
         // เส้นความเร็ว
-        if (isMeLike && !G.reduced && st.boost > 0.3 && Math.random() < 0.8) {
+        if (isMeLike && !G.reduced && (st.boost > 0.3 || pr.fever) && Math.random() < (st.boost > 0.3 ? 0.8 : 0.3)) {
           P.add({
             x: w + 10, y: rnd(10, h - g.groundH - 6), vx: -rnd(900, 1500), kind: 'line', size: 1.6,
-            len: rnd(50, 140), max: 0.3, color: 'rgba(255,255,255,.8)',
+            len: rnd(50, 140), max: 0.3, color: pr.fever ? pick(RAINBOW) : 'rgba(255,255,255,.8)',
           })
         }
       })
@@ -1031,6 +1278,7 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
         G.stun -= dt
         camTarget *= 0.15
       }
+      if (pr.fever) camTarget *= 1.35
       if (fin?.kind === 'lose' || (fin?.kind === 'win' && fin.hit)) camTarget = 0
       G.camV += (camTarget - G.camV) * (1 - Math.exp(-dt * 5))
       G.scroll += G.camV * dt
@@ -1082,10 +1330,13 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
       // สั่นหน้าจอ
       const world = worldRef.current
       if (world) {
-        if (G.shake > 0.01) {
-          const a = G.shake * 5
-          world.style.transform = `translate(${rnd(-a, a).toFixed(1)}px,${rnd(-a, a).toFixed(1)}px) scale(1.03)`
-          G.shake = Math.max(0, G.shake - dt * 3)
+        G.zoom += (G.zoomTarget - G.zoom) * (1 - Math.exp(-rdt * 7))
+        const sh = G.shake > 0.01
+        if (sh || Math.abs(G.zoom - 1) > 0.002) {
+          const a = sh ? G.shake * 5 : 0
+          const z = G.zoom * (sh ? 1.03 : 1)
+          world.style.transform = `translate(${rnd(-a, a).toFixed(1)}px,${rnd(-a, a).toFixed(1)}px) scale(${z.toFixed(3)})`
+          if (sh) G.shake = Math.max(0, G.shake - dt * 3)
           G.shaking = true
         } else if (G.shaking) {
           world.style.transform = ''
@@ -1126,7 +1377,7 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
       style={{ height: geo.H, background: 'linear-gradient(180deg,#7dd3fc 0%,#bae6fd 45%,#e0f2fe 72%)' }}
     >
       <RaceStyles />
-      <div ref={worldRef} className="absolute inset-0 will-change-transform">
+      <div ref={worldRef} className="absolute inset-0 will-change-transform" style={{ transformOrigin: '88% 65%' }}>
         <div className="absolute pointer-events-none" style={{ top: 6, left: '10%', fontSize: 30, opacity: 0.9, zIndex: 0 }}>☀️</div>
         <div className="absolute left-0 right-0 pointer-events-none" style={{ bottom: geo.groundH - 2, height: 18, background: 'linear-gradient(#86efac,#4ade80)', opacity: 0.7, zIndex: 1 }} />
 
@@ -1274,6 +1525,17 @@ export const RaceTrack = forwardRef<RaceHandle, RaceTrackProps>(function RaceTra
           } as CSSProperties
         }
       />
+      {fever && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            zIndex: 35,
+            background: 'linear-gradient(110deg, rgba(244,114,182,.30), rgba(250,204,21,.30), rgba(52,211,153,.30), rgba(96,165,250,.30), rgba(244,114,182,.30))',
+            backgroundSize: '300% 100%',
+            animation: 'mr-fever 3s linear infinite',
+          }}
+        />
+      )}
       {flash && (
         <div
           key={`flash-${flash.key}`}
@@ -1311,10 +1573,13 @@ type MultiProps = {
   finale: boolean
   danger?: number
   onSfx?: (n: SfxName) => void
+  /** แจ้งหน้าหลักเมื่อเข้า/ออกโหมด FEVER (เอาไปเร่งเพลง) */
+  onFever?: (on: boolean) => void
 }
 
-export function MultiRaceTrack({ room, players, roster, meId, phase, finale, danger = 0, onSfx }: MultiProps) {
+export function MultiRaceTrack({ room, players, roster, meId, phase, finale, danger = 0, onSfx, onFever }: MultiProps) {
   const ref = useRef<RaceHandle>(null)
+  const [streak, setStreak] = useState(0)
   const isCoop = room.mode === 'coop'
   const totalQ = Math.max(1, Number(room.total_questions || 10))
   const M = useRef({
@@ -1330,6 +1595,17 @@ export function MultiRaceTrack({ room, players, roster, meId, phase, finale, dan
 
   const active = players.filter((p) => !p.left)
   const n = active.length
+
+  // FEVER: โหมดช่วยกันสู้ = คอมโบทีม 5+ · โหมดแข่งกัน = เราตอบถูกติดกัน 5 ข้อ
+  const fever = !finale && (isCoop ? Number(room.team_combo) >= 5 : streak >= 5)
+  useEffect(() => {
+    onFever?.(fever)
+    if (fever) {
+      ref.current?.say('🌈 FEVER MODE!', 'good', 1700)
+      onSfx?.('fever')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fever])
 
   /* ── ตำแหน่งเป้าหมายของแต่ละคน (0..1) ── */
   const targets: Record<string, number> = {}
@@ -1408,8 +1684,13 @@ export function MultiRaceTrack({ room, players, roster, meId, phase, finale, dan
       const s = Number(p.score) || 0
       const prev = M.prev[p.user_id]
       if (prev) {
-        if (c > prev.c) h.cue({ type: 'correct', id: p.user_id })
-        else if (w > prev.w) h.cue({ type: 'wrong', id: p.user_id })
+        if (c > prev.c) {
+          h.cue({ type: 'correct', id: p.user_id })
+          if (p.user_id === meId) setStreak((x) => x + 1)
+        } else if (w > prev.w) {
+          h.cue({ type: 'wrong', id: p.user_id })
+          if (p.user_id === meId) setStreak(0)
+        }
         if (s > prev.s) M.perQ = Math.max(M.perQ, s - prev.s)
       }
       M.prev[p.user_id] = { c, w, s }
@@ -1473,6 +1754,7 @@ export function MultiRaceTrack({ room, players, roster, meId, phase, finale, dan
   const hud = isCoop ? (
     <div className="flex items-center justify-between">
       <span className="text-[10px] font-black bg-white/85 text-emerald-800 px-2 py-0.5 rounded-full">🤝 ช่วยกันสู้ • {n} คน</span>
+      {fever && <span className="text-[10px] font-black bg-gradient-to-r from-pink-500 via-amber-400 to-sky-500 text-white px-2 py-0.5 rounded-full animate-pulse">🌈 FEVER</span>}
       {Number(room.team_combo) >= 3 && (
         <span className="text-[10px] font-black bg-orange-500 text-white px-2 py-0.5 rounded-full animate-pulse">🔥 x{room.team_combo}</span>
       )}
@@ -1482,6 +1764,7 @@ export function MultiRaceTrack({ room, players, roster, meId, phase, finale, dan
       <span className="text-[10px] font-black bg-white/85 text-indigo-800 px-2 py-0.5 rounded-full">
         {myRank > 0 ? `${MEDAL[myRank - 1] || '🏃'} อันดับ ${myRank}/${n}` : '🏃 กำลังแข่ง'}
       </span>
+      {fever && <span className="text-[10px] font-black bg-gradient-to-r from-pink-500 via-amber-400 to-sky-500 text-white px-2 py-0.5 rounded-full animate-pulse">🌈 FEVER</span>}
     </div>
   )
 
@@ -1495,6 +1778,7 @@ export function MultiRaceTrack({ room, players, roster, meId, phase, finale, dan
       hp={isCoop ? { left: Number(room.hp_left) || 0, max: Number(room.hp_max) || 1 } : undefined}
       combo={isCoop ? Number(room.team_combo) || 0 : 0}
       danger={finale ? 0 : danger}
+      fever={fever}
       onSfx={onSfx}
     >
       {hud}

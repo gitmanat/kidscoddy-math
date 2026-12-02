@@ -9,7 +9,7 @@ import FriendInviteModal from '@/components/FriendInviteModal'
 import GameInviteBanner from '@/components/GameInviteBanner'
 import { useGameInvites } from '@/lib/kidchat'
 import { CoinIcon } from '@/components/CoinIcon'
-import { PolyAnswerBox, polyStep, Caret, MultiRaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type SfxName } from '@/components/MonsterRace'
+import { PolyAnswerBox, polyStep, Caret, createMusic, preloadSamples, type Music, MultiRaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -80,6 +80,8 @@ export default function MonsterMultiPage() {
   const [input, setInput] = useState('')
   const [myAns, setMyAns] = useState<{ idx: number; correct: boolean | null } | null>(null)
   const [sound, setSound] = useState(true)
+  const [music, setMusic] = useState(true)
+  const [feverOn, setFeverOn] = useState(false)
   const [finaleDone, setFinaleDone] = useState(false)
 
   const offsetRef = useRef(0)
@@ -92,6 +94,8 @@ export default function MonsterMultiPage() {
   const sawPlayRef = useRef(false)
   const finaleStartRef = useRef(false)
   const tickRef = useRef(-1)
+  const musicRef = useRef<Music | null>(null)
+  const musicOnRef = useRef(true)
 
   const [inviteOpen, setInviteOpen] = useState(false)
   const { invites, dismiss: dismissInvite } = useGameInvites(student, !!student && !roomId)
@@ -112,6 +116,8 @@ export default function MonsterMultiPage() {
       if (AC) audioRef.current = new AC()
     }
     audioRef.current?.resume?.()
+    preloadSamples(audioRef.current)
+    if (!musicRef.current) musicRef.current = createMusic(() => audioRef.current, () => musicOnRef.current)
   }
   const beep = (freq: number, len: number, type: OscillatorType = 'sine', vol = 0.06, delay = 0) => {
     const ctx = audioRef.current
@@ -474,6 +480,27 @@ export default function MonsterMultiPage() {
     setTimeout(() => setFinaleDone(true), 3600)
   }, [state?.room?.status])
 
+  // เพลงพื้นหลัง: เริ่มตอนเกมเริ่ม หยุดตอนจบ/ออกห้อง · เข้มขึ้นตอน FEVER · เร่งจังหวะเมื่อเวลาใกล้หมด
+  useEffect(() => {
+    musicOnRef.current = music
+    const st = state?.room?.status
+    if (music && st === 'playing') musicRef.current?.start(state?.room?.stage?.id ?? 0)
+    else musicRef.current?.stop(st === 'finished' ? 0.4 : 0.2)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state?.room?.status, music])
+  useEffect(() => {
+    musicRef.current?.setLevel(feverOn ? 2 : 1)
+  }, [feverOn])
+  useEffect(() => {
+    musicRef.current?.setDanger(phase === 'question' && !answered ? Math.max(0, Math.min(1, (30 - timePct) / 30)) : 0)
+  }, [timePct, phase, answered])
+  useEffect(() => {
+    try {
+      setMusic(localStorage.getItem('kc_monster_music') !== '0')
+    } catch {}
+    return () => musicRef.current?.stop(0.1)
+  }, [])
+
   // เสียงนับถอยหลังก่อนเริ่มข้อ และ 3-2-1 วินาทีสุดท้าย
   useEffect(() => {
     if (phase === 'countdown') sfx(secsToStart > 0 ? 'tick' : 'go')
@@ -819,9 +846,25 @@ export default function MonsterMultiPage() {
             </p>
           )}
         </div>
-        <button type="button" onClick={() => setSound((v) => !v)} className="w-7 h-7 rounded-full bg-white/85 text-xs cursor-pointer">
-          {sound ? '🔊' : '🔇'}
-        </button>
+        <div className="flex gap-1">
+          <button type="button" onClick={() => setSound((v) => !v)} className="w-7 h-7 rounded-full bg-white/85 text-xs cursor-pointer">
+            {sound ? '🔊' : '🔇'}
+          </button>
+          <button
+            type="button"
+            title="เพลงพื้นหลัง"
+            onClick={() => {
+              const v = !music
+              setMusic(v)
+              try {
+                localStorage.setItem('kc_monster_music', v ? '1' : '0')
+              } catch {}
+            }}
+            className="w-7 h-7 rounded-full bg-white/85 text-xs cursor-pointer"
+          >
+            {music ? '🎵' : '🎶'}
+          </button>
+        </div>
       </div>
 
       {/* สนามวิ่ง: ทุกคนวิ่งคนละเลน แซงกันจริง ปีศาจรอที่เส้นชัยขวาสุด จบเกมวิ่งเข้าชนปีศาจ */}
@@ -836,6 +879,7 @@ export default function MonsterMultiPage() {
           finale={room.status === 'finished'}
           danger={dangerLevel}
           onSfx={(n) => sfx(n)}
+          onFever={setFeverOn}
         />
       </div>
 

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
-import { PolyAnswerBox, polyStep, Caret, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
+import { PolyAnswerBox, polyStep, Caret, createMusic, preloadSamples, type Music, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -70,7 +70,7 @@ function ZoomAvatar({ user, size = 'sm', medal, caption }: { user: any; size?: '
 // ข้อความป้ายฉลองคอมโบ (แสดงบนสนามวิ่ง)
 const COMBO_SAY: Record<number, string> = {
   3: '🔥 ติดไฟแล้ว!',
-  5: '⚡ สายฟ้าฟาด!',
+  5: '🌈 FEVER MODE!',
   8: '🌈 หยุดไม่อยู่!',
   10: '👑 เทพคอมโบ!',
   15: '🚀 ทะลุจักรวาล!',
@@ -84,6 +84,7 @@ export default function MonsterPage() {
   const [listData, setListData] = useState<any>(null)
   const [error, setError] = useState('')
   const [sound, setSound] = useState(true)
+  const [music, setMusic] = useState(true)
 
   const [runId, setRunId] = useState('')
   const [stage, setStage] = useState<any>(null)
@@ -117,6 +118,8 @@ export default function MonsterPage() {
   const trackRef = useRef<RaceHandle>(null)
   const nearRef = useRef(false)
   const tickRef = useRef(-1)
+  const musicRef = useRef<Music | null>(null)
+  const musicOnRef = useRef(true)
 
   useEffect(() => {
     const stored = localStorage.getItem('kidscoddy_user')
@@ -191,6 +194,8 @@ export default function MonsterPage() {
       if (AC) audioRef.current = new AC()
     }
     audioRef.current?.resume?.()
+    preloadSamples(audioRef.current)
+    if (!musicRef.current) musicRef.current = createMusic(() => audioRef.current, () => musicOnRef.current)
   }
   const beep = (freq: number, len: number, type: OscillatorType = 'sine', vol = 0.06, delay = 0) => {
     if (!sound) return
@@ -241,6 +246,7 @@ export default function MonsterPage() {
       nearRef.current = false
       tickRef.current = -1
       sfx('go')
+      musicRef.current?.start(data.stage.id)
       secondsRef.current = data.stage.seconds
       qStartRef.current = performance.now()
       setTimeLeft(data.stage.seconds)
@@ -287,6 +293,7 @@ export default function MonsterPage() {
       const lost = ended && !won
       const crit = Boolean(data.correct && data.damage >= 2)
       const track = trackRef.current
+      if (ended) musicRef.current?.stop(0.4)
       if (data.correct) {
         sfx('ding', data.combo)
         vibrate(crit ? [20, 30, 40] : 15)
@@ -298,7 +305,7 @@ export default function MonsterPage() {
           const mile = COMBO_SAY[data.combo]
           if (mile) {
             track?.say(mile, 'good')
-            sfx('combo')
+            sfx(data.combo === 5 ? 'fever' : 'combo')
           } else if (!nearRef.current && data.hp_left > 0 && data.hp_left / (stage?.hp || 1) <= 0.25) {
             nearRef.current = true
             setTimeout(() => trackRef.current?.say('🏁 ใกล้ถึงอสูรแล้ว! สู้ๆ!', 'info', 1700), 650)
@@ -351,6 +358,7 @@ export default function MonsterPage() {
 
   const leaveBattle = async () => {
     if (!window.confirm('ออกจากด่านตอนนี้จะไม่ได้รางวัลนะ ออกเลยไหม?')) return
+    musicRef.current?.stop(0.3)
     if (runId && student) supabase.rpc('monster_abandon', { p_user_id: student.id, p_run_id: runId }).then(() => {}, () => {})
     setView('stages')
     setQuestion(null)
@@ -458,6 +466,28 @@ export default function MonsterPage() {
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, question, busy, input, stage, isPoly, isPrimeBool, allowNeg])
+
+  // เพลงพื้นหลัง: เข้มขึ้นตอน FEVER (คอมโบ 5+) และเร่งจังหวะเมื่อเวลาใกล้หมด
+  useEffect(() => {
+    musicRef.current?.setLevel(combo >= 5 ? 2 : 1)
+  }, [combo])
+  useEffect(() => {
+    if (view !== 'battle' || !stage) return
+    musicRef.current?.setDanger(busy ? 0 : Math.max(0, Math.min(1, (30 - (timeLeft / stage.seconds) * 100) / 30)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeLeft, busy])
+  useEffect(() => {
+    musicOnRef.current = music
+    if (!music) musicRef.current?.stop(0.2)
+    else if (view === 'battle' && stage) musicRef.current?.start(stage.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [music])
+  useEffect(() => {
+    try {
+      setMusic(localStorage.getItem('kc_monster_music') !== '0')
+    } catch {}
+    return () => musicRef.current?.stop(0.1)
+  }, [])
 
   // นับถอยหลัง 3-2-1 วินาทีสุดท้ายให้ลุ้น
   useEffect(() => {
@@ -977,6 +1007,20 @@ export default function MonsterPage() {
           <button type="button" onClick={() => setSound((v) => !v)} className="w-8 h-8 rounded-full bg-white/85 text-sm cursor-pointer">
             {sound ? '🔊' : '🔇'}
           </button>
+          <button
+            type="button"
+            title="เพลงพื้นหลัง"
+            onClick={() => {
+              const v = !music
+              setMusic(v)
+              try {
+                localStorage.setItem('kc_monster_music', v ? '1' : '0')
+              } catch {}
+            }}
+            className="w-8 h-8 rounded-full bg-white/85 text-sm cursor-pointer"
+          >
+            {music ? '🎵' : '🎶'}
+          </button>
         </div>
       </div>
 
@@ -991,6 +1035,7 @@ export default function MonsterPage() {
           monsterName={stage?.name}
           hp={{ left: hpLeft, max: hpMax }}
           combo={combo}
+          fever={combo >= 5}
           danger={feedback ? 0 : dangerLevel}
           onSfx={(n) => sfx(n)}
         >
@@ -999,6 +1044,7 @@ export default function MonsterPage() {
             <div className="flex-1 h-1.5 rounded-full bg-white/60 overflow-hidden">
               <div className="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-all duration-700" style={{ width: `${progress * 100}%` }} />
             </div>
+            {combo >= 5 && <span className="text-[10px] font-black bg-gradient-to-r from-pink-500 via-amber-400 to-sky-500 text-white px-2 py-0.5 rounded-full animate-pulse shrink-0">🌈 FEVER</span>}
             <span className="text-sm leading-none shrink-0">{stage?.emoji}</span>
           </div>
         </RaceTrack>
