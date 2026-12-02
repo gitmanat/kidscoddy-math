@@ -70,14 +70,31 @@ export default function RoomChat({
       if (cancelled) return
       if (error || !data || data.error) {
         const code = String(error?.message || data?.error || 'no_response')
-        if (data?.error === 'not_in_room' && everOkRef.current) {
-          // เคยอ่านได้แล้วค่อยไม่อยู่ในห้อง = ห้องจบ/ปิดแล้ว → หยุดแชท (ข้อความที่โหลดไว้ยังอ่านได้)
-          if (++failRef.current >= 3) setClosed(true)
-        } else {
-          // ไม่เคยอ่านสำเร็จเลย = เชื่อมห้องแชทไม่ได้ (ตั้งค่า SQL/ฟังก์ชันตรวจห้อง) → บอกสาเหตุบนหน้าจอ
-          console.error('[kidchat] kidchat_room_list ไม่สำเร็จ:', error ? { message: error.message, code: (error as any).code, details: (error as any).details, hint: (error as any).hint } : data)
-          setListError(code)
+
+        // not_in_room หลังเกมจบถือเป็นสถานะปกติ
+        // ไม่ต้องแจ้ง Error ใน Console
+        if (
+          data?.error === 'not_in_room' &&
+          (everOkRef.current || phaseRef.current === 'finished')
+        ) {
+          failRef.current = 0
+          setClosed(true)
+          setListError('')
+          return
         }
+
+        // กรณีอื่นยังถือเป็นข้อผิดพลาดจริง
+        console.error('[kidchat] kidchat_room_list ไม่สำเร็จ:', error
+          ? {
+              message: error.message,
+              code: (error as any).code,
+              details: (error as any).details,
+              hint: (error as any).hint
+            }
+          : data
+        )
+
+        setListError(code)
         return
       }
       everOkRef.current = true

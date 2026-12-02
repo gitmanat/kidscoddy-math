@@ -6,18 +6,9 @@ import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
 
-// =====================================================================
-// 👹 ปราบอสูรเลขคณิต (ป.4-ป.6)
-//   - โจทย์ออกและตรวจที่ฐานข้อมูล: หน้านี้ไม่เคยเห็นเฉลยก่อนส่งคำตอบ
-//   - แป้นตัวเลขในเกม (ไม่เด้งคีย์บอร์ดมือถือ) + พิมพ์ด้วยคีย์บอร์ดบนคอมได้ทันที
-//   - ด่านแบบเลือกตอบ: แตะตัวเลือก (หรือกดเลข 1-4 บนคอม)
-//   - รางวัลคำนวณที่ฝั่งฐานข้อมูล มีเพดานเหรียญต่อวัน
-// =====================================================================
-
-const MAX_LEN = 10
+const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
 
-// ฉายาในเกม: คำนวณจากสถิติ (ไม่ต้องเก็บในฐานข้อมูล)
 type GameStats = { wins?: number; perfect?: number; best_combo?: number; cleared?: number }
 const gameTitle = (st: GameStats | null | undefined, totalStages: number) => {
   const wins = st?.wins || 0
@@ -38,7 +29,13 @@ const BOARD_TABS: { kind: 'power' | 'week' | 'combo'; label: string; unit: strin
   { kind: 'combo', label: '🔥 คอมโบสูงสุด', unit: 'คอมโบ', hint: 'ตอบถูกติดต่อกันได้มากที่สุด' },
 ]
 
-// ภาพตัวละครของเพื่อน: เอาเมาส์ชี้/แตะแล้วขยายเต็มตัวให้เห็นการแต่งตัว
+function formatPolyTerm(raw: string | undefined) {
+  if (!raw) return '+ ?'
+  if (raw === '-') return '- ?'
+  if (raw.startsWith('-')) return `- ${raw.slice(1)}`
+  return `+ ${raw}`
+}
+
 function ZoomAvatar({ user, size = 'sm', medal, caption }: { user: any; size?: 'xs' | 'sm' | 'md' | 'lg'; medal?: string; caption?: string }) {
   const [pos, setPos] = useState<{ x: number; y: number; above: boolean } | null>(null)
   const show = (el: HTMLElement) => {
@@ -54,7 +51,7 @@ function ZoomAvatar({ user, size = 'sm', medal, caption }: { user: any; size?: '
       onClick={(e) => (pos ? setPos(null) : show(e.currentTarget))}
     >
       <AvatarDisplay user={user} size={size} />
-      {medal && <span className="absolute -top-2 -right-1.5 text-lg leading-none drop-shadow">{medal}</span>}
+      {medal && <span className="absolute -top-2 -right-1.5 text-base leading-none drop-shadow">{medal}</span>}
       {pos && (
         <div
           className="fixed z-[100] pointer-events-none flex flex-col items-center gap-1 bg-white rounded-2xl shadow-2xl border-2 border-indigo-200 p-2.5"
@@ -69,6 +66,47 @@ function ZoomAvatar({ user, size = 'sm', medal, caption }: { user: any; size?: '
   )
 }
 
+function RunnerAvatar({
+  user,
+  running = true,
+  dashed = false,
+  stumbled = false,
+  turbo = false,
+}: {
+  user: any
+  running?: boolean
+  dashed?: boolean
+  stumbled?: boolean
+  turbo?: boolean
+}) {
+  return (
+    <div className="relative inline-flex flex-col items-center select-none pointer-events-none">
+      {(dashed || turbo) && (
+        <span className="absolute -left-5 bottom-2 text-lg animate-bounce" aria-hidden="true">
+          {turbo ? '🔥' : '💨'}
+        </span>
+      )}
+      {stumbled && (
+        <span className="absolute -top-3 right-0 text-sm animate-ping" aria-hidden="true">
+          💫
+        </span>
+      )}
+      <div
+        className="[&>div]:!bg-transparent [&>div]:!border-0 [&>div]:!shadow-none [&>div]:!ring-0 overflow-visible"
+        style={{
+          animation: stumbled
+            ? 'mon-stumble .45s ease-out'
+            : running
+              ? 'mon-stride .42s ease-in-out infinite'
+              : undefined,
+        }}
+      >
+        <AvatarDisplay user={user} size="md" view="full" />
+      </div>
+    </div>
+  )
+}
+
 export default function MonsterPage() {
   const router = useRouter()
   const [student, setStudent] = useState<any>(null)
@@ -78,7 +116,6 @@ export default function MonsterPage() {
   const [error, setError] = useState('')
   const [sound, setSound] = useState(true)
 
-  // ---- การต่อสู้ ----
   const [runId, setRunId] = useState('')
   const [stage, setStage] = useState<any>(null)
   const [hpLeft, setHpLeft] = useState(0)
@@ -93,7 +130,6 @@ export default function MonsterPage() {
   const [summary, setSummary] = useState<any>(null)
   const [levelUp, setLevelUp] = useState(false)
 
-  // ---- อันดับ / สถิติ / ผู้พิชิต ----
   const [tab, setTab] = useState<'play' | 'rank'>('play')
   const [boardKind, setBoardKind] = useState<'power' | 'week' | 'combo'>('power')
   const [board, setBoard] = useState<any>(null)
@@ -109,7 +145,6 @@ export default function MonsterPage() {
   const submitRef = useRef<(a: string) => void>(() => {})
   const prevLevelRef = useRef(1)
 
-  // ---------- โหลด ----------
   useEffect(() => {
     const stored = localStorage.getItem('kidscoddy_user')
     if (!stored) {
@@ -134,7 +169,7 @@ export default function MonsterPage() {
       loadSocial(userId)
     } catch (err: any) {
       console.error(err)
-      setError('โหลดด่านไม่สำเร็จ (ผู้ดูแลต้องรัน monster_game.sql ก่อน)')
+      setError('โหลดด่านไม่สำเร็จ (ผู้ดูแลต้องรัน monster_game_v2.sql ก่อน)')
     } finally {
       setLoading(false)
     }
@@ -170,14 +205,13 @@ export default function MonsterPage() {
   const openStageBoard = async (st: any) => {
     setStageBoard({ stage: st, data: null })
     try {
-      const { data } = await supabase.rpc('monster_stage_tops', { p_stage_id: st.id, p_top: 20 })
+      const { data } = await supabase.rpc('monster_stage_tops', { p_stage_id: st.id, p_top: 30 })
       setStageBoard({ stage: st, data: data?.[String(st.id)] || { total: 0, top: [] } })
     } catch {
       setStageBoard({ stage: st, data: { total: 0, top: [] } })
     }
   }
 
-  // ---------- เสียง / สั่น ----------
   const ensureAudio = () => {
     if (!audioRef.current) {
       const AC = window.AudioContext || (window as any).webkitAudioContext
@@ -207,7 +241,6 @@ export default function MonsterPage() {
     } catch {}
   }
 
-  // ---------- เริ่มด่าน ----------
   const startStage = async (st: any) => {
     if (!student) return
     ensureAudio()
@@ -244,12 +277,11 @@ export default function MonsterPage() {
     }
   }
 
-  // ---------- ส่งคำตอบ ----------
   const submit = async (answer: string) => {
     if (busyRef.current || !question || !student || !runId) return
     busyRef.current = true
     setBusy(true)
-    const clean = answer.endsWith('.') ? answer.slice(0, -1) : answer
+    const clean = answer.trim().replace(/\s+/g, ' ').replace(/\.$/, '')
     try {
       const { data, error: e } = await supabase.rpc('monster_answer', { p_user_id: student.id, p_run_id: runId, p_answer: clean })
       if (e) throw e
@@ -265,7 +297,8 @@ export default function MonsterPage() {
       setCombo(data.combo)
       setFeedback({
         correct: data.correct,
-        correctAnswer: data.correct_answer,
+        correctAnswer: data.correct_answer === 'YES' ? 'เป็นจำนวนเฉพาะ' : data.correct_answer === 'NO' ? 'ไม่ใช่จำนวนเฉพาะ' : data.correct_answer,
+        explain: data.explain || question.explain || '',
         damage: data.damage,
         timeout: !data.correct && clean === '',
         crit: data.correct && data.damage >= 2,
@@ -280,7 +313,7 @@ export default function MonsterPage() {
         vibrate(90)
       }
 
-      const wait = data.correct ? 900 : 1700
+      const wait = data.correct ? 950 : 1850
       setTimeout(() => {
         setFeedback(null)
         setInput('')
@@ -329,7 +362,6 @@ export default function MonsterPage() {
     loadStages(student.id)
   }
 
-  // ---------- นับเวลา ----------
   useEffect(() => {
     if (view !== 'battle' || !question || busy) return
     const id = setInterval(() => {
@@ -343,33 +375,82 @@ export default function MonsterPage() {
     return () => clearInterval(id)
   }, [view, question, busy])
 
-  // ---------- แป้นตัวเลข / คีย์บอร์ด ----------
+  const isPoly = question?.input_type === 'poly_2'
+  const isPrimeBool = question?.input_type === 'prime_bool'
+  const allowNeg = Boolean(question?.allow_negative || isPoly)
+
+  const toggleSignCurrentToken = () => {
+    if (busy || !question || !allowNeg) return
+    setInput((prev) => {
+      const parts = prev.split(' ')
+      const last = parts[parts.length - 1] ?? ''
+      parts[parts.length - 1] = last.startsWith('-') ? last.slice(1) : '-' + last
+      return parts.join(' ')
+    })
+    vibrate(8)
+  }
+
+  const addSpaceToken = () => {
+    if (busy || !question || !isPoly) return
+    setInput((prev) => {
+      const trimmed = prev.trim()
+      if (!trimmed || trimmed === '-' || trimmed.split(' ').length >= 2) return prev
+      return trimmed + ' '
+    })
+    vibrate(8)
+  }
+
   const press = (k: string) => {
-    if (busy || !question) return
+    if (busy || !question || isPrimeBool) return
     if (k === '.') {
-      if (!question.decimals || input.includes('.')) return
-      setInput(input === '' ? '0.' : input + '.')
+      if (!question.decimals) return
+      const parts = input.split(' ')
+      const last = parts[parts.length - 1] ?? ''
+      if (last.includes('.')) return
+      parts[parts.length - 1] = last === '' || last === '-' ? last + '0.' : last + '.'
+      setInput(parts.join(' '))
     } else if (input.length < MAX_LEN) {
-      setInput(input === '0' ? k : input + k)
+      setInput((prev) => {
+        const parts = prev.split(' ')
+        const last = parts[parts.length - 1] ?? ''
+        if (last === '0') parts[parts.length - 1] = k
+        else if (last === '-0') parts[parts.length - 1] = '-' + k
+        else parts[parts.length - 1] = last + k
+        return parts.join(' ')
+      })
     }
     vibrate(8)
   }
+
   const del = () => setInput((v) => v.slice(0, -1))
+  const canSend = () => {
+    const t = input.trim()
+    if (!t || t === '-' || t === '0.' || t === '-0.') return false
+    if (isPoly) {
+      const p = t.split(/\s+/)
+      return p.length === 2 && p[0] !== '-' && p[1] !== '-'
+    }
+    return true
+  }
   const send = () => {
-    if (input !== '' && input !== '0.') submit(input)
+    if (canSend()) submit(input)
   }
 
   useEffect(() => {
     if (view !== 'battle' || !question || busy) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (stage?.input_mode === 'choice') {
+      if (stage?.input_mode === 'choice' && !isPrimeBool && !isPoly) {
         const i = Number(e.key)
         if (i >= 1 && question.choices && i <= question.choices.length) submit(question.choices[i - 1])
         return
       }
       if (/^[0-9]$/.test(e.key)) press(e.key)
-      else if (e.key === '.' || e.key === ',') press('.')
+      else if (e.key === '-') toggleSignCurrentToken()
+      else if ((e.key === ' ' || e.key === 'Tab') && isPoly) {
+        e.preventDefault()
+        addSpaceToken()
+      } else if (e.key === '.' || e.key === ',') press('.')
       else if (e.key === 'Backspace') del()
       else if (e.key === 'Enter') {
         e.preventDefault()
@@ -379,12 +460,13 @@ export default function MonsterPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, question, busy, input, stage])
+  }, [view, question, busy, input, stage, isPoly, isPrimeBool, allowNeg])
 
-  // ================= หน้าจอ =================
   const styles = (
     <style>{`
       @keyframes mon-shake { 0%,100% { transform: translateX(0) rotate(0); } 20% { transform: translateX(-10px) rotate(-6deg); } 40% { transform: translateX(10px) rotate(6deg); } 60% { transform: translateX(-6px); } 80% { transform: translateX(6px); } }
+      @keyframes mon-stride { 0%,100% { transform: translateY(0px) rotate(3deg); } 50% { transform: translateY(-7px) rotate(5deg) scaleX(1.03); } }
+      @keyframes mon-stumble { 0% { transform: translateX(0) rotate(0); } 30% { transform: translateX(-12px) rotate(-14deg); } 70% { transform: translateX(4px) rotate(4deg); } 100% { transform: translateX(0) rotate(3deg); } }
       @keyframes mon-float { 0% { transform: translateY(0) scale(.7); opacity: 0; } 20% { opacity: 1; transform: translateY(-10px) scale(1.15); } 100% { transform: translateY(-60px) scale(1); opacity: 0; } }
       @keyframes mon-flash { 0% { opacity: .55; } 100% { opacity: 0; } }
       @keyframes mon-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
@@ -400,7 +482,6 @@ export default function MonsterPage() {
     )
   }
 
-  // ---------- เลือกด่าน ----------
   if (view === 'stages') {
     const daily = listData?.daily
     const capPct = daily && daily.coin_cap > 0 ? Math.min(100, Math.round((daily.coins_today / daily.coin_cap) * 100)) : 100
@@ -420,7 +501,6 @@ export default function MonsterPage() {
         <main className="max-w-4xl mx-auto px-4 mt-5 space-y-4">
           {error && <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700">{error}</div>}
 
-          {/* โหมดหลายคน */}
           <div
             onClick={() => router.push('/monster/multi')}
             className="rounded-3xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 p-4 text-white shadow-lg cursor-pointer hover:scale-[1.01] transition flex items-center justify-between gap-3"
@@ -435,7 +515,6 @@ export default function MonsterPage() {
             <span className="px-4 py-2 rounded-2xl bg-white text-purple-700 text-xs font-black shrink-0">เข้าห้อง →</span>
           </div>
 
-          {/* สถิติของฉัน */}
           {student && (
             <div className="bg-white/95 rounded-3xl border-2 border-purple-200 p-4 flex items-center gap-4">
               <ZoomAvatar user={student} size="md" caption={gameTitle(myStats, myStats?.total_stages || 0)} />
@@ -504,16 +583,10 @@ export default function MonsterPage() {
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] font-bold text-gray-500">{BOARD_TABS.find((b) => b.kind === boardKind)?.hint} • เอาเมาส์ชี้ (หรือแตะ) ที่รูปเพื่อดูการแต่งตัวของเพื่อนแบบเต็มตัว</p>
 
               {boardLoading && <p className="text-center text-xs font-bold text-gray-400 py-6">⏳ กำลังโหลดอันดับ...</p>}
-              {!boardLoading && board && board.rows.length === 0 && (
-                <p className="text-center text-sm font-bold text-gray-500 py-10">ยังไม่มีใครติดอันดับ เป็นคนแรกเลย! 🚀</p>
-              )}
-
               {!boardLoading && board && board.rows.length > 0 && (
                 <>
-                  {/* โพเดียม 3 อันดับแรก */}
                   <div className="grid grid-cols-3 gap-2 items-end">
                     {[1, 0, 2].map((i) => {
                       const row = board.rows[i]
@@ -524,7 +597,6 @@ export default function MonsterPage() {
                           <span className="text-3xl leading-none mb-1">{MEDALS[i]}</span>
                           <ZoomAvatar user={row.user} size="md" caption={gameTitle(row.stats, board.total_stages)} />
                           <p className="mt-1.5 text-xs font-black text-gray-800 truncate max-w-full">{row.user.display_name}</p>
-                          <p className="text-[10px] font-bold text-purple-600 truncate max-w-full">{gameTitle(row.stats, board.total_stages)}</p>
                           <p className="text-sm font-black text-amber-600">
                             {row.value} <span className="text-[10px]">{BOARD_TABS.find((b) => b.kind === boardKind)?.unit}</span>
                           </p>
@@ -533,152 +605,218 @@ export default function MonsterPage() {
                     })}
                   </div>
 
-                  <div className="space-y-1.5">
-                    {board.rows.slice(3).map((row: any) => {
-                      const isMe = row.user.id === student?.id
-                      return (
-                        <div key={row.user.id} className={`flex items-center gap-3 rounded-2xl border px-3 py-2 ${isMe ? 'bg-purple-50 border-purple-300 ring-2 ring-purple-200' : 'bg-white/95 border-gray-100'}`}>
-                          <span className="w-7 text-center text-sm font-black text-gray-500">{row.rank}</span>
-                          <ZoomAvatar user={row.user} size="sm" caption={gameTitle(row.stats, board.total_stages)} />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-black text-gray-800 truncate">
-                              {row.user.display_name} {isMe && <span className="text-[10px] text-purple-600">(คุณ)</span>}
-                            </p>
-                            <p className="text-[11px] font-bold text-purple-600 truncate">{gameTitle(row.stats, board.total_stages)}</p>
-                          </div>
-                          <p className="text-sm font-black text-amber-600 shrink-0">
-                            {row.value} <span className="text-[10px]">{BOARD_TABS.find((b) => b.kind === boardKind)?.unit}</span>
-                          </p>
+                  <div className="bg-white/95 rounded-3xl border border-purple-100 p-4 space-y-1.5">
+                    {board.rows.map((row: any, idx: number) => (
+                      <div
+                        key={row.user?.id || idx}
+                        className={`flex items-center gap-3 rounded-2xl border px-3 py-2 ${
+                          row.user?.id === student?.id ? 'bg-purple-50 border-purple-300' : 'bg-gray-50 border-gray-100'
+                        }`}
+                      >
+                        <span className="w-7 text-center text-sm font-black text-gray-600">
+                          {idx < 3 ? MEDALS[idx] : `#${idx + 1}`}
+                        </span>
+                        <ZoomAvatar user={row.user} size="sm" medal={idx < 3 ? MEDALS[idx] : undefined} caption={gameTitle(row.stats, board.total_stages)} />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-black text-gray-800 truncate">{row.user?.display_name}</p>
+                          <p className="text-[10px] font-bold text-purple-600 truncate">{gameTitle(row.stats, board.total_stages)}</p>
                         </div>
-                      )
-                    })}
-                    {board.me && !board.rows.some((r: any) => r.user.id === student?.id) && (
-                      <div className="flex items-center gap-3 rounded-2xl border-2 border-purple-300 bg-purple-50 px-3 py-2.5 mt-2">
-                        <span className="w-7 text-center text-sm font-black text-purple-600">{board.me.rank}</span>
-                        <p className="flex-1 text-sm font-black text-purple-700">อันดับของคุณ ({board.players} คนติดอันดับ)</p>
-                        <p className="text-sm font-black text-amber-600">{board.me.value}</p>
+                        <p className="text-sm font-black text-amber-600 shrink-0">
+                          {row.value} <span className="text-[10px] text-gray-500">{BOARD_TABS.find((b) => b.kind === boardKind)?.unit}</span>
+                        </p>
                       </div>
-                    )}
-                    {!board.me && <p className="text-center text-[11px] font-bold text-gray-500 pt-2">ยังไม่มีคะแนนของคุณในอันดับนี้ ลงสนามเพื่อติดอันดับกันเลย 💪</p>}
+                    ))}
                   </div>
                 </>
               )}
             </div>
           ) : (
-          <>
-          {daily && (
-            <div className="bg-white/95 rounded-3xl border border-purple-100 p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs font-extrabold text-gray-700">
-                <span className="inline-flex items-center gap-1"><CoinIcon className="w-4 h-4 inline-block align-text-bottom" /> เหรียญจากเกมนี้วันนี้</span>
-                <span className="text-amber-700">
-                  {daily.coins_today}/{daily.coin_cap}
-                </span>
-              </div>
-              <div className="h-2.5 rounded-full bg-amber-100 overflow-hidden">
-                <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all" style={{ width: `${capPct}%` }} />
-              </div>
-              <p className="text-[11px] font-bold text-gray-500">
-                {daily.coins_today >= daily.coin_cap
-                  ? 'วันนี้ได้เหรียญเต็มโควตาแล้ว พรุ่งนี้มาเก็บใหม่ได้ (ยังได้ XP ต่อ)'
-                  : `ชนะวันนี้ ${daily.wins_today} ครั้ง`}
-                {daily.wins_today >= daily.xp_full_runs && ` • XP ลดเหลือ ${daily.xp_decay_percent}% หลังชนะเกิน ${daily.xp_full_runs} ครั้งต่อวัน`}
-              </p>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {(listData?.stages || []).map((st: any) => {
-              const locked = (listData?.user?.level || 1) < st.min_player_level
-              return (
-                <div key={st.id} className={`rounded-3xl border-2 p-4 space-y-3 ${locked ? 'bg-gray-100 border-gray-200' : 'bg-white/95 border-purple-200'}`}>
-                  <div className="flex items-center gap-3">
-                    <div className={`text-5xl ${locked ? 'grayscale opacity-60' : ''}`}>{st.emoji}</div>
-                    <div className="min-w-0">
-                      <p className="font-black text-gray-800 truncate">{st.name}</p>
-                      <p className="text-[11px] font-bold text-gray-500">{st.description}</p>
-                    </div>
+            <>
+              {daily && (
+                <div className="bg-white/95 rounded-3xl border border-purple-100 p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-extrabold text-gray-700">
+                    <span className="inline-flex items-center gap-1"><CoinIcon className="w-4 h-4 inline-block align-text-bottom" /> เหรียญจากเกมนี้วันนี้</span>
+                    <span className="text-amber-700">
+                      {daily.coins_today}/{daily.coin_cap}
+                    </span>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 text-[11px] font-extrabold">
-                    <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">❤️ {st.lives} ชีวิต</span>
-                    <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700">⏱️ {st.seconds} วิ/ข้อ</span>
-                    <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">👹 HP {st.hp}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">{st.input_mode === 'choice' ? '👆 เลือกตอบ' : '⌨️ พิมพ์ตอบ'}</span>
+                  <div className="h-2.5 rounded-full bg-amber-100 overflow-hidden">
+                    <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all" style={{ width: `${capPct}%` }} />
                   </div>
-                  <div className="text-xs font-black text-amber-700">
-                    ชนะได้ +{st.reward_coins} <CoinIcon className="w-3.5 h-3.5 inline-block align-text-bottom" /> +{st.reward_xp} ✨ • ไม่พลาดเลยโบนัส +{st.perfect_bonus_coins} <CoinIcon className="w-3.5 h-3.5 inline-block align-text-bottom" /> +{st.perfect_bonus_xp} ✨
-                  </div>
-                  {/* ผู้พิชิตด่านนี้ */}
-                  <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3 py-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-black text-amber-800">
-                        🏆 ผู้พิชิตด่านนี้ {tops[String(st.id)]?.total ? `(${tops[String(st.id)].total} คน)` : ''}
-                      </p>
-                      <button type="button" onClick={() => openStageBoard(st)} className="text-[11px] font-black text-purple-600 hover:underline cursor-pointer">
-                        ดูอันดับ ›
-                      </button>
-                    </div>
-                    {tops[String(st.id)]?.top?.length ? (
-                      <div className="flex items-center gap-2.5 overflow-x-auto pt-2 pb-1">
-                        {tops[String(st.id)].top.map((t: any, i: number) => (
-                          <ZoomAvatar key={t.user.id} user={t.user} size="sm" medal={MEDALS[i]} caption={`ผิด ${t.wrong} • ${fmtMs(t.duration_ms)}`} />
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] font-bold text-amber-700">ยังไม่มีผู้พิชิต มาเป็นคนแรกเลย! 🚀</p>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={locked || busy}
-                    onClick={() => startStage(st)}
-                    className="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 disabled:from-gray-300 disabled:to-gray-300 disabled:cursor-not-allowed text-white font-black text-sm shadow-md transition cursor-pointer"
-                  >
-                    {locked ? `🔒 ต้องถึง Lv.${st.min_player_level}` : st.wins > 0 ? `⚔️ สู้อีกครั้ง (ชนะแล้ว ${st.wins} ครั้ง)` : '⚔️ เข้าสู้!'}
-                  </button>
                 </div>
-              )
-            })}
-          </div>
-          {listData && listData.stages.length === 0 && (
-            <p className="text-center text-sm font-bold text-gray-500 py-10">ยังไม่มีด่านเปิดให้เล่น</p>
-          )}
-          </>
-          )}
-        </main>
+              )}
 
-        {stageBoard && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setStageBoard(null)}>
-            <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-3xl shadow-2xl border-2 border-amber-200 p-5 max-w-md w-full max-h-[85vh] flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-black text-gray-800">
-                  {stageBoard.stage.emoji} อันดับผู้พิชิต {stageBoard.stage.name}
-                </h3>
-                <button type="button" onClick={() => setStageBoard(null)} className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 font-black cursor-pointer">
-                  ✕
-                </button>
-              </div>
-              <p className="text-[11px] font-bold text-gray-500">เรียงจากพลาดน้อยที่สุด แล้วดูเวลารวมที่ใช้น้อยที่สุด (ใช้ผลชนะที่ดีที่สุดของแต่ละคน)</p>
-              <div className="overflow-y-auto space-y-1.5 pr-1">
-                {!stageBoard.data && <p className="text-center text-xs font-bold text-gray-400 py-6">⏳ กำลังโหลด...</p>}
-                {stageBoard.data && stageBoard.data.top.length === 0 && <p className="text-center text-sm font-bold text-gray-500 py-8">ยังไม่มีผู้พิชิตด่านนี้ มาเป็นคนแรก! 🚀</p>}
-                {stageBoard.data?.top.map((t: any, i: number) => {
-                  const isMe = t.user.id === student?.id
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {(listData?.stages || []).map((st: any) => {
+                  const locked = (listData?.user?.level || 1) < st.min_player_level
+                  const stTop = tops[String(st.id)] || { total: 0, top: [] }
                   return (
-                    <div key={t.user.id} className={`flex items-center gap-3 rounded-2xl border px-3 py-2 ${isMe ? 'bg-purple-50 border-purple-300' : 'bg-gray-50 border-gray-100'}`}>
-                      <span className="w-8 text-center text-lg font-black text-gray-500">{MEDALS[i] || t.rank}</span>
-                      <ZoomAvatar user={t.user} size="sm" caption={`ผิด ${t.wrong} • ${fmtMs(t.duration_ms)}`} />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-black text-gray-800 truncate">
-                          {t.user.display_name} {isMe && <span className="text-[10px] text-purple-600">(คุณ)</span>}
-                        </p>
-                        <p className="text-[11px] font-bold text-gray-500">
-                          {t.wrong === 0 ? '💎 ไม่พลาดเลย' : `ผิด ${t.wrong} ข้อ`} • ⏱️ {fmtMs(t.duration_ms)} • 🔥 x{t.max_combo}
-                        </p>
+                    <div key={st.id} className={`rounded-3xl border-2 p-4 flex flex-col justify-between space-y-3 ${locked ? 'bg-gray-100 border-gray-200' : 'bg-white/95 border-purple-200'}`}>
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-3">
+                          <div className={`text-5xl ${locked ? 'grayscale opacity-60' : ''}`}>{st.emoji}</div>
+                          <div className="min-w-0">
+                            <p className="font-black text-gray-800 truncate">{st.name}</p>
+                            <p className="text-[11px] font-bold text-gray-500">{st.description}</p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[11px] font-extrabold">
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">❤️ {st.lives} ชีวิต</span>
+                          <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700">⏱️ {st.seconds} วิ/ข้อ</span>
+                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">👹 HP {st.hp}</span>
+                        </div>
+                        <div className="text-xs font-black text-amber-700">
+                          ชนะได้ +{st.reward_coins} <CoinIcon className="w-3.5 h-3.5 inline-block align-text-bottom" /> +{st.reward_xp} ✨
+                        </div>
+
+                        {/* กระดานผู้พิชิตประจำด่าน (เรียงตามคะแนนสูงสุด/เต็ม + เวลาเร็วสุด พร้อมเหรียญ 1-3) */}
+                        <div className="rounded-2xl bg-indigo-50/80 border border-indigo-100 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-black text-indigo-900">
+                              🏆 ผู้พิชิตด่านนี้ ({stTop.total || 0} คน)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openStageBoard(st)}
+                              className="text-[10px] font-black text-purple-600 hover:underline cursor-pointer"
+                            >
+                              ดูอันดับทั้งหมด →
+                            </button>
+                          </div>
+                          {stTop.top && stTop.top.length > 0 ? (
+                            <div className="flex items-center gap-2 overflow-x-auto py-0.5">
+                              {stTop.top.slice(0, 5).map((entry: any, i: number) => {
+                                const pts = entry.score ?? entry.value ?? 0
+                                return (
+                                  <div key={entry.user?.id || i} className="flex flex-col items-center shrink-0 w-14">
+                                    <ZoomAvatar
+                                      user={entry.user}
+                                      size="xs"
+                                      medal={i < 3 ? MEDALS[i] : undefined}
+                                      caption={`อันดับ ${i + 1} • ${pts} แต้ม${entry.best_ms != null ? ` (${fmtMs(entry.best_ms)})` : ''}`}
+                                    />
+                                    <span className="text-[9px] font-black text-gray-700 truncate max-w-full mt-1">
+                                      {entry.user?.display_name}
+                                    </span>
+                                    <span className="text-[9px] font-extrabold text-amber-600 leading-tight">
+                                      {pts} แต้ม
+                                    </span>
+                                    {entry.best_ms != null && (
+                                      <span className="text-[8px] font-bold text-gray-400 leading-tight">
+                                        {fmtMs(entry.best_ms)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-[10px] font-bold text-gray-400">ยังไม่มีผู้พิชิต เป็นคนแรกเลย!</p>
+                          )}
+                        </div>
                       </div>
+
+                      <button
+                        type="button"
+                        disabled={locked || busy}
+                        onClick={() => startStage(st)}
+                        className="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 disabled:from-gray-300 disabled:to-gray-300 disabled:cursor-not-allowed text-white font-black text-sm shadow-md transition cursor-pointer"
+                      >
+                        {locked ? `🔒 ต้องถึง Lv.${st.min_player_level}` : st.wins > 0 ? `⚔️ สู้อีกครั้ง (ชนะแล้ว ${st.wins} ครั้ง)` : '⚔️ เข้าสู้!'}
+                      </button>
                     </div>
                   )
                 })}
+              </div>
+            </>
+          )}
+        </main>
+
+        {/* Modal แสดงกระดานผู้พิชิตทั้งหมดของด่านที่เลือก */}
+        {stageBoard && (
+          <div
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setStageBoard(null)}
+          >
+            <div
+              className="bg-white rounded-3xl border-2 border-purple-200 max-w-md w-full max-h-[82vh] flex flex-col overflow-hidden shadow-2xl"
+              style={{ animation: 'mon-pop .25s ease-out' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 bg-gradient-to-r from-purple-600 to-indigo-600 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-3xl">{stageBoard.stage.emoji}</span>
+                  <div className="min-w-0">
+                    <p className="font-black text-sm truncate">ทำเนียบผู้พิชิต: {stageBoard.stage.name}</p>
+                    <p className="text-[11px] font-bold text-purple-100">เรียงตามคะแนนสูงสุด & เวลาเร็วสุด (1-3 รับเหรียญ)</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStageBoard(null)}
+                  className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 text-white font-black text-sm cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-2 flex-1">
+                {!stageBoard.data ? (
+                  <p className="text-center text-xs font-bold text-gray-400 py-8">⏳ กำลังโหลดรายชื่อผู้พิชิต...</p>
+                ) : stageBoard.data.top.length === 0 ? (
+                  <div className="text-center py-8 space-y-1">
+                    <p className="text-3xl">⚔️</p>
+                    <p className="text-sm font-black text-gray-700">ยังไม่มีผู้พิชิตด่านนี้</p>
+                    <p className="text-xs font-bold text-gray-400">ลงสนามแล้วคว้าเหรียญทองคนแรกกันเลย!</p>
+                  </div>
+                ) : (
+                  stageBoard.data.top.map((entry: any, i: number) => {
+                    const isMe = entry.user?.id === student?.id
+                    const pts = entry.score ?? entry.value ?? 0
+                    const topBg =
+                      i === 0
+                        ? 'bg-gradient-to-r from-amber-50 to-yellow-50 border-amber-300'
+                        : i === 1
+                          ? 'bg-gradient-to-r from-slate-50 to-gray-100 border-slate-300'
+                          : i === 2
+                            ? 'bg-gradient-to-r from-orange-50 to-amber-50/60 border-orange-300'
+                            : isMe
+                              ? 'bg-purple-50 border-purple-300'
+                              : 'bg-gray-50 border-gray-100'
+                    return (
+                      <div key={entry.user?.id || i} className={`flex items-center gap-3 rounded-2xl border px-3 py-2.5 ${topBg}`}>
+                        <span className="w-7 text-center text-base font-black text-gray-700 shrink-0">
+                          {i < 3 ? MEDALS[i] : `#${i + 1}`}
+                        </span>
+                        <ZoomAvatar
+                          user={entry.user}
+                          size="sm"
+                          medal={i < 3 ? MEDALS[i] : undefined}
+                          caption={`อันดับ ${i + 1} • ${pts} แต้ม`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-black text-gray-800 truncate">
+                              {entry.user?.display_name} {isMe && <span className="text-[10px] text-purple-600">(คุณ)</span>}
+                            </p>
+                            {entry.perfect && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-700 text-[9px] font-black shrink-0">
+                                💯 เต็ม
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] font-bold text-gray-500">
+                            ⏱️ {fmtMs(entry.best_ms)} • ชนะ {entry.wins ?? 1} ครั้ง
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-sm font-black text-amber-600">{pts}</p>
+                          <p className="text-[9px] font-bold text-gray-400">คะแนน</p>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
               </div>
             </div>
           </div>
@@ -687,7 +825,6 @@ export default function MonsterPage() {
     )
   }
 
-  // ---------- ผลการต่อสู้ ----------
   if (view === 'result' && summary) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-indigo-100 via-purple-100 to-pink-100 p-4">
@@ -697,7 +834,7 @@ export default function MonsterPage() {
           <h2 className="text-2xl font-black text-gray-800">
             {summary.won ? (summary.perfect ? 'สุดยอด! ไม่พลาดเลย' : `ปราบ ${stage?.name} สำเร็จ!`) : 'ไม่เป็นไร ลองใหม่ได้!'}
           </h2>
-
+          {levelUp && <p className="text-sm font-black text-purple-600 animate-bounce">🆙 เลเวลอัปแล้ว!</p>}
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-2xl bg-emerald-50 py-2">
               <p className="text-lg font-black text-emerald-700">{summary.correct}</p>
@@ -712,19 +849,14 @@ export default function MonsterPage() {
               <p className="text-[10px] font-bold text-gray-500">คอมโบสูงสุด</p>
             </div>
           </div>
-
-          <div className="rounded-2xl bg-amber-50 border border-amber-200 py-3 space-y-1">
-            <p className="text-xl font-black text-amber-700">+{summary.coins} <CoinIcon className="w-6 h-6 inline-block align-text-bottom" /> &nbsp; +{summary.xp} ✨ XP</p>
-            {summary.coins_capped && <p className="text-[11px] font-bold text-rose-600">ถึงเพดานเหรียญของวันนี้แล้ว พรุ่งนี้มาเก็บใหม่ได้</p>}
-            {summary.xp_decayed && <p className="text-[11px] font-bold text-gray-500">ชนะหลายรอบวันนี้แล้ว XP จึงลดลงตามกติกา</p>}
-          </div>
           {summary.won && (
-            <p className="text-xs font-black text-indigo-700">
-              🎯 คะแนนรอบนี้ {summary.score} • ⏱️ {fmtMs(summary.duration_ms)} <span className="text-gray-400 font-bold">(ถ้าดีกว่าสถิติเดิมจะขึ้นอันดับ)</span>
+            <p className="text-xs font-black text-indigo-600">
+              🏅 คะแนนรอบนี้: {summary.score} แต้ม {summary.duration_ms != null ? `• ⏱️ ${fmtMs(summary.duration_ms)}` : ''}
             </p>
           )}
-          {levelUp && <p className="text-sm font-black text-purple-700">🎊 เลเวลอัป! ตอนนี้ Lv.{summary.user?.level}</p>}
-
+          <div className="rounded-2xl bg-amber-50 border border-amber-200 py-3 space-y-1">
+            <p className="text-xl font-black text-amber-700">+{summary.coins} <CoinIcon className="w-6 h-6 inline-block align-text-bottom" />   +{summary.xp} ✨ XP</p>
+          </div>
           <div className="grid grid-cols-1 gap-2 pt-1">
             <button
               type="button"
@@ -756,21 +888,21 @@ export default function MonsterPage() {
     )
   }
 
-  // ---------- ต่อสู้ ----------
   const hpMax = stage?.hp || 1
   const hpPct = Math.max(0, Math.round((hpLeft / hpMax) * 100))
+  const runnerPct = Math.min(82, Math.max(4, Math.round(((hpMax - hpLeft) / hpMax) * 82)))
   const timePct = stage ? Math.max(0, Math.min(100, (timeLeft / stage.seconds) * 100)) : 0
   const lowTime = timePct < 25
-  const isChoice = stage?.input_mode === 'choice'
+  const isChoice = stage?.input_mode === 'choice' && !isPrimeBool && !isPoly
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+  const polyParts = input.split(' ')
 
   return (
-    <div className="min-h-[100dvh] bg-gradient-to-b from-indigo-200 via-purple-100 to-pink-100 flex flex-col select-none touch-manipulation">
+    <div className="min-h-[100dvh] bg-gradient-to-b from-sky-200 via-indigo-100 to-emerald-100 flex flex-col select-none touch-manipulation">
       {styles}
 
-      {/* แถบบน */}
       <div className="px-3 pt-3 flex items-center justify-between gap-2">
-        <button type="button" onClick={leaveBattle} className="px-3 py-1.5 bg-white/80 hover:bg-white text-gray-600 text-xs font-extrabold rounded-xl cursor-pointer">
+        <button type="button" onClick={leaveBattle} className="px-3 py-1.5 bg-white/85 hover:bg-white text-gray-600 text-xs font-extrabold rounded-xl cursor-pointer">
           ✕ ออก
         </button>
         <div className="flex items-center gap-1 text-xl">
@@ -782,36 +914,32 @@ export default function MonsterPage() {
         </div>
         <div className="flex items-center gap-2">
           {combo >= 2 && <span className="px-2.5 py-1 rounded-full bg-orange-500 text-white text-xs font-black animate-pulse">🔥 x{combo}</span>}
-          <button type="button" onClick={() => setSound((v) => !v)} className="w-8 h-8 rounded-full bg-white/80 text-sm cursor-pointer">
+          <button type="button" onClick={() => setSound((v) => !v)} className="w-8 h-8 rounded-full bg-white/85 text-sm cursor-pointer">
             {sound ? '🔊' : '🔇'}
           </button>
         </div>
       </div>
 
-      {/* สนามประลอง */}
-      <div className="relative mx-3 mt-3 rounded-3xl bg-white/60 border-2 border-white shadow-inner px-4 py-3 overflow-hidden">
-        <div className="flex items-end justify-between gap-3">
-          <div className="shrink-0" style={{ animation: feedback?.correct ? 'mon-bob .4s ease-out' : undefined }} key={`p${hitKey}`}>
-            {student && <AvatarDisplay user={student} size="md" />}
-          </div>
-
-          <div className="flex-1 min-w-0 text-center">
-            <p className="text-xs font-black text-gray-700 truncate">{stage?.name}</p>
-            <div className="mt-1 h-3.5 rounded-full bg-gray-200 overflow-hidden border border-white">
+      {/* สนามแข่งลู่วิ่งพุ่งหาอสูร (ตัวละครเต็มตัวไร้กรอบ) */}
+      <div className="relative mx-3 mt-2.5 rounded-3xl bg-gradient-to-b from-sky-100/90 to-emerald-200/90 border-2 border-white shadow-inner px-4 pt-3 pb-2 overflow-visible">
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <span className="text-xs font-black text-emerald-900 bg-white/80 px-2.5 py-0.5 rounded-full">🚩 จุดสตาร์ท</span>
+          <div className="flex-1 max-w-xs">
+            <p className="text-[11px] font-black text-gray-700 text-center truncate">{stage?.name}</p>
+            <div className="mt-1 h-3 rounded-full bg-white/80 overflow-hidden border border-rose-200">
               <div className="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500" style={{ width: `${hpPct}%` }} />
             </div>
-            <p className="text-[10px] font-black text-gray-500 mt-0.5">
-              HP {hpLeft}/{hpMax}
+            <p className="text-[10px] font-black text-gray-600 text-center mt-0.5">
+              ระยะทางถึงเส้นชัย {Math.min(100, Math.round(((hpMax - hpLeft) / hpMax) * 100))}% • HP อสูร {hpLeft}/{hpMax}
             </p>
           </div>
-
-          <div className="relative shrink-0">
-            <div key={`m${hitKey}`} className="text-6xl sm:text-7xl leading-none" style={{ animation: feedback?.correct ? 'mon-shake .45s' : 'mon-bob 2s ease-in-out infinite' }}>
+          <div className="relative flex flex-col items-center">
+            <div key={`m${hitKey}`} className="text-5xl leading-none" style={{ animation: feedback?.correct ? 'mon-shake .45s' : 'mon-bob 2s ease-in-out infinite' }}>
               {stage?.emoji}
             </div>
             {feedback?.correct && (
               <span
-                className={`absolute -top-2 left-1/2 -translate-x-1/2 font-black whitespace-nowrap ${feedback.crit ? 'text-orange-600 text-lg' : 'text-rose-600 text-base'}`}
+                className={`absolute -top-3 left-1/2 -translate-x-1/2 font-black whitespace-nowrap ${feedback.crit ? 'text-orange-600 text-lg' : 'text-rose-600 text-base'}`}
                 style={{ animation: 'mon-float .9s ease-out forwards' }}
               >
                 {feedback.crit ? '💥 -' : '-'}
@@ -820,31 +948,79 @@ export default function MonsterPage() {
             )}
           </div>
         </div>
-        {feedback && !feedback.correct && <div className="absolute inset-0 bg-red-500 pointer-events-none" style={{ animation: 'mon-flash .6s ease-out forwards' }} />}
+
+        <div className="relative h-24 mt-1 border-b-4 border-dashed border-emerald-600/40">
+          <div
+            key={`runner-${hitKey}`}
+            className="absolute bottom-0 transition-all duration-700 ease-out"
+            style={{ left: `${runnerPct}%` }}
+          >
+            <RunnerAvatar
+              user={student}
+              running={true}
+              dashed={Boolean(feedback?.correct)}
+              stumbled={Boolean(feedback && !feedback.correct)}
+              turbo={combo >= 3}
+            />
+          </div>
+        </div>
+
+        {feedback && !feedback.correct && <div className="absolute inset-0 rounded-3xl bg-red-500 pointer-events-none" style={{ animation: 'mon-flash .6s ease-out forwards' }} />}
       </div>
 
       {/* หลอดเวลา */}
-      <div className="mx-3 mt-3 h-2.5 rounded-full bg-white/70 overflow-hidden">
+      <div className="mx-3 mt-2.5 h-2.5 rounded-full bg-white/80 overflow-hidden">
         <div className={`h-full transition-[width] duration-100 ${lowTime ? 'bg-red-500' : 'bg-emerald-500'}`} style={{ width: `${timePct}%` }} />
       </div>
 
       {/* โจทย์ */}
-      <div className="mx-3 mt-3 rounded-3xl bg-white shadow-lg border-2 border-purple-200 px-4 py-4 text-center">
-        <p className="text-3xl sm:text-4xl font-black text-gray-800 tracking-wide break-words">{question?.text}</p>
-        {feedback && (
-          <p className={`mt-2 text-sm font-black ${feedback.correct ? 'text-emerald-600' : 'text-rose-600'}`}>
-            {feedback.correct
-              ? feedback.crit
-                ? '💥 ถูกต้อง! คริติคอล!'
-                : '✅ ถูกต้อง!'
-              : `${feedback.timeout ? '⏰ หมดเวลา' : '❌ ยังไม่ถูก'} เฉลย: ${feedback.correctAnswer}`}
+      <div className="mx-3 mt-2.5 rounded-3xl bg-white shadow-lg border-2 border-purple-200 px-4 py-3.5 text-center">
+        <p className="text-2xl sm:text-4xl font-black text-gray-800 tracking-wide break-words">{question?.text}</p>
+        {isPoly && (
+          <p className="mt-1 text-xs font-extrabold text-indigo-600">
+            พิมพ์เลข 2 ตัวคั่นด้วยช่องว่าง เช่น <span className="underline">3 -2</span> เพื่อได้ (x + 3)(x - 2)
           </p>
+        )}
+        {feedback && (
+          <div className="mt-2 space-y-0.5">
+            <p className={`text-sm font-black ${feedback.correct ? 'text-emerald-600' : 'text-rose-600'}`}>
+              {feedback.correct
+                ? feedback.crit
+                  ? '💥 ถูกต้อง! พุ่งแรงมาก!'
+                  : '✅ ถูกต้อง! วิ่งพุ่งไปข้างหน้า!'
+                : `${feedback.timeout ? '⏰ หมดเวลา' : '❌ ยังไม่ถูก'} เฉลย: ${feedback.correctAnswer}`}
+            </p>
+            {!feedback.correct && feedback.explain && (
+              <p className="text-xs font-bold text-amber-800 bg-amber-50 rounded-xl px-2.5 py-1 inline-block">
+                💡 {feedback.explain}
+              </p>
+            )}
+          </div>
         )}
       </div>
 
-      {/* ส่วนตอบ */}
-      <div className="mt-3 mx-3 pb-4 flex-1 flex flex-col justify-end gap-2.5 max-w-md w-full self-center">
-        {isChoice ? (
+      {/* แป้นพิมพ์อัจฉริยะ */}
+      <div className="mt-2.5 mx-3 pb-4 flex-1 flex flex-col justify-end gap-2 max-w-md w-full self-center">
+        {isPrimeBool ? (
+          <div className="grid grid-cols-2 gap-3 pb-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => submit('YES')}
+              className="py-6 rounded-3xl bg-gradient-to-br from-emerald-500 to-teal-600 active:scale-95 disabled:opacity-50 text-white text-xl font-black shadow-lg cursor-pointer"
+            >
+              ✅ เป็นจำนวนเฉพาะ
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => submit('NO')}
+              className="py-6 rounded-3xl bg-gradient-to-br from-rose-500 to-pink-600 active:scale-95 disabled:opacity-50 text-white text-xl font-black shadow-lg cursor-pointer"
+            >
+              ❌ ไม่ใช่จำนวนเฉพาะ
+            </button>
+          </div>
+        ) : isChoice ? (
           <div className="grid grid-cols-2 gap-3">
             {(question?.choices || []).map((c: string, i: number) => (
               <button
@@ -861,9 +1037,24 @@ export default function MonsterPage() {
           </div>
         ) : (
           <>
-            <div className="rounded-2xl bg-white border-2 border-purple-300 px-4 py-3 text-center min-h-[3.5rem]">
-              <span className="text-3xl font-black text-purple-700 tracking-widest">{input || <span className="text-gray-300">?</span>}</span>
+            <div className="rounded-2xl bg-white border-2 border-purple-300 px-4 py-2.5 text-center min-h-[3.5rem] flex flex-col items-center justify-center">
+              {isPoly ? (
+                <div className="text-xl font-black text-purple-800 tracking-wide">
+                  (x{' '}
+                  <span className={`px-2 py-0.5 rounded-lg mx-0.5 ${polyParts[0]?.startsWith('-') ? 'bg-rose-100 text-rose-700' : 'bg-purple-100 text-purple-800'}`}>
+                    {formatPolyTerm(polyParts[0])}
+                  </span>
+                  )(x{' '}
+                  <span className={`px-2 py-0.5 rounded-lg mx-0.5 ${polyParts[1]?.startsWith('-') ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-800'}`}>
+                    {formatPolyTerm(polyParts[1])}
+                  </span>
+                  )
+                </div>
+              ) : (
+                <span className="text-3xl font-black text-purple-700 tracking-widest">{input || <span className="text-gray-300">?</span>}</span>
+              )}
             </div>
+
             <div className="grid grid-cols-3 gap-2">
               {keys.map((k) => (
                 <button
@@ -871,43 +1062,91 @@ export default function MonsterPage() {
                   type="button"
                   disabled={busy}
                   onClick={() => press(k)}
-                  className="h-14 sm:h-16 rounded-2xl bg-white border-2 border-gray-200 active:bg-purple-100 active:scale-95 disabled:opacity-60 text-2xl font-black text-gray-800 shadow-sm transition cursor-pointer"
+                  className="h-13 sm:h-14 rounded-2xl bg-white border-2 border-gray-200 active:bg-purple-100 active:scale-95 disabled:opacity-60 text-2xl font-black text-gray-800 shadow-sm transition cursor-pointer"
                 >
                   {k}
                 </button>
               ))}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={del}
-                className="h-14 sm:h-16 rounded-2xl bg-rose-100 border-2 border-rose-200 active:scale-95 disabled:opacity-60 text-xl font-black text-rose-700 transition cursor-pointer"
-              >
-                ⌫
-              </button>
+
+              {allowNeg ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={toggleSignCurrentToken}
+                  className="h-13 sm:h-14 rounded-2xl bg-amber-100 border-2 border-amber-300 active:scale-95 disabled:opacity-60 text-lg font-black text-amber-800 cursor-pointer"
+                >
+                  +/-
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={del}
+                  className="h-13 sm:h-14 rounded-2xl bg-rose-100 border-2 border-rose-200 active:scale-95 disabled:opacity-60 text-xl font-black text-rose-700 cursor-pointer"
+                >
+                  ⌫
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => press('0')}
-                className="h-14 sm:h-16 rounded-2xl bg-white border-2 border-gray-200 active:bg-purple-100 active:scale-95 disabled:opacity-60 text-2xl font-black text-gray-800 shadow-sm transition cursor-pointer"
+                className="h-13 sm:h-14 rounded-2xl bg-white border-2 border-gray-200 active:bg-purple-100 active:scale-95 disabled:opacity-60 text-2xl font-black text-gray-800 shadow-sm transition cursor-pointer"
               >
                 0
               </button>
-              <button
-                type="button"
-                disabled={busy || input === '' || input === '0.'}
-                onClick={send}
-                className="h-14 sm:h-16 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 active:scale-95 disabled:opacity-40 text-white text-lg font-black shadow-md transition cursor-pointer"
-              >
-                ✓ ส่ง
-              </button>
-              {question?.decimals && (
+
+              {isPoly ? (
+                <button
+                  type="button"
+                  disabled={busy || !input.trim() || input.trim().split(/\s+/).length >= 2}
+                  onClick={addSpaceToken}
+                  className="h-13 sm:h-14 rounded-2xl bg-indigo-100 border-2 border-indigo-300 active:scale-95 disabled:opacity-40 text-sm font-black text-indigo-800 cursor-pointer"
+                >
+                  ␣ ถัดไป
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy || !canSend()}
+                  onClick={send}
+                  className="h-13 sm:h-14 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 active:scale-95 disabled:opacity-40 text-white text-lg font-black shadow-md transition cursor-pointer"
+                >
+                  ✓ ส่ง
+                </button>
+              )}
+
+              {allowNeg && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={del}
+                  className="h-12 rounded-2xl bg-rose-100 border-2 border-rose-200 active:scale-95 disabled:opacity-60 text-lg font-black text-rose-700 cursor-pointer"
+                >
+                  ⌫ ลบ
+                </button>
+              )}
+
+              {isPoly && (
+                <button
+                  type="button"
+                  disabled={busy || !canSend()}
+                  onClick={send}
+                  className={`${allowNeg ? 'col-span-2' : 'col-span-3'} h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 active:scale-95 disabled:opacity-40 text-white text-base font-black shadow-md transition cursor-pointer`}
+                >
+                  ✓ ส่งคำตอบ
+                </button>
+              )}
+
+              {!isPoly && question?.decimals && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => press('.')}
-                  className="col-span-3 h-12 rounded-2xl bg-sky-100 border-2 border-sky-200 active:scale-95 disabled:opacity-60 text-2xl font-black text-sky-700 transition cursor-pointer"
+                  className={`${allowNeg ? 'col-span-2' : 'col-span-3'} h-12 rounded-2xl bg-sky-100 border-2 border-sky-200 active:scale-95 disabled:opacity-60 text-lg font-black text-sky-700 cursor-pointer`}
                 >
-                  . (จุดทศนิยม)
+                  . จุดทศนิยม
                 </button>
               )}
             </div>

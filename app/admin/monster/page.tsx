@@ -6,13 +6,6 @@ import { supabase } from '@/lib/supabase'
 import { CoinIcon } from '@/components/CoinIcon'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 
-// =====================================================================
-// 🛠️ Admin: ตั้งค่าเกมปราบอสูรเลขคณิต
-//   ด่าน (อสูร/HP/ชีวิต/เวลา/ระดับความยาก/หัวข้อ/รางวัล) · ความยากรายหัวข้อ 5 ระดับ
-//   รางวัลรวม (เพดานเหรียญต่อวัน, XP ลดเมื่อเล่นชนะซ้ำ) · สถิติความเก่งรายหัวข้อ
-//   ทุกการบันทึกผ่านฟังก์ชันที่ตรวจ role = admin ฝั่งฐานข้อมูล และตรวจค่าทุกช่องซ้ำ
-// =====================================================================
-
 type Tab = 'stages' | 'topics' | 'rewards' | 'stats'
 type Topic = { topic: string; label: string; enabled: boolean; param_schema: any[]; levels: Record<string, Record<string, any>> }
 
@@ -45,7 +38,7 @@ const newStageDraft = (topics: Topic[]) => ({
   reward_xp: '5',
   perfect_bonus_coins: '3',
   perfect_bonus_xp: '3',
-  weights: Object.fromEntries(topics.map((t) => [t.topic, t.topic === 'mul' ? '3' : '0'])) as Record<string, string>,
+  weights: Object.fromEntries(topics.map((t) => [t.topic, t.topic === 'add' ? '5' : '0'])) as Record<string, string>,
 })
 
 const stageToDraft = (st: any, topics: Topic[]) => ({
@@ -76,7 +69,6 @@ const accColor = (a: number | null | undefined) =>
 
 const fmtDate = (v: string | null | undefined) => (v ? new Date(v).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '-')
 
-// คำแนะนำว่าควรเสริมอะไร (คำนวณจากสถิติ ไม่ต้องใช้ AI)
 function buildAdvice(d: any, nowMs: number) {
   const out: { tone: 'red' | 'amber' | 'blue' | 'green'; text: string }[] = []
   const topics: any[] = d.topics || []
@@ -284,7 +276,6 @@ export default function AdminMonsterPage() {
   const [samples, setSamples] = useState<Record<string, any[]>>({})
   const [openTopic, setOpenTopic] = useState('')
 
-  // ---- สถิติรายบุคคล ----
   const [statsView, setStatsView] = useState<'class' | 'users'>('class')
   const [days, setDays] = useState(30)
   const [userList, setUserList] = useState<any[]>([])
@@ -337,7 +328,7 @@ export default function AdminMonsterPage() {
               levels: Object.fromEntries(
                 [1, 2, 3, 4, 5].map((lv) => [
                   String(lv),
-                  Object.fromEntries(t.param_schema.map((f: any) => [f.key, String(t.levels?.[String(lv)]?.[f.key] ?? '')])),
+                  Object.fromEntries(t.param_schema.map((f: any) => [f.key, String(t.levels?.[String(lv)]?.[f.key] ?? (f.type === 'select' ? f.options?.[0]?.value ?? '' : ''))])),
                 ])
               ),
             },
@@ -362,7 +353,7 @@ export default function AdminMonsterPage() {
       })
     } catch (err: any) {
       console.error(err)
-      showToast('โหลดไม่สำเร็จ: ' + (err?.message || 'ลองใหม่') + ' (รัน monster_game.sql แล้วหรือยัง?)')
+      showToast('โหลดไม่สำเร็จ: ' + (err?.message || 'ลองใหม่') + ' (รัน monster_game_v2.sql แล้วหรือยัง?)')
     } finally {
       setLoading(false)
     }
@@ -390,9 +381,21 @@ export default function AdminMonsterPage() {
     }
   }
 
-  // ---------- ด่าน ----------
   const patchStage = (idx: number, patch: Partial<StageDraft>) =>
     setStageDrafts((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)))
+
+  const applyPresetWeights = (idx: number, preset: 'add_only' | 'add_sub' | 'mul_div' | 'all_basic' | 'prime_only' | 'poly_only') => {
+    const map: Record<string, string> = {}
+    topics.forEach((t) => {
+      if (preset === 'add_only') map[t.topic] = t.topic === 'add' ? '10' : '0'
+      else if (preset === 'add_sub') map[t.topic] = t.topic === 'add' || t.topic === 'sub' ? '5' : '0'
+      else if (preset === 'mul_div') map[t.topic] = t.topic === 'mul' || t.topic === 'div' ? '5' : '0'
+      else if (preset === 'all_basic') map[t.topic] = ['add', 'sub', 'mul', 'div'].includes(t.topic) ? '5' : '0'
+      else if (preset === 'prime_only') map[t.topic] = t.topic === 'prime' ? '10' : '0'
+      else if (preset === 'poly_only') map[t.topic] = t.topic === 'poly_factor' ? '10' : '0'
+    })
+    patchStage(idx, { weights: map })
+  }
 
   const saveStage = async (idx: number) => {
     const d = stageDrafts[idx]
@@ -428,16 +431,34 @@ export default function AdminMonsterPage() {
     if (data) loadAll(admin.id)
   }
 
-  // ---------- หัวข้อ ----------
   const saveTopic = async (t: Topic) => {
     const d = topicDrafts[t.topic]
     const levels: Record<string, Record<string, any>> = {}
-    Object.entries(d.levels).forEach(([lv, params]) => {
+    for (const [lv, params] of Object.entries(d.levels)) {
       levels[lv] = {}
-      t.param_schema.forEach((f: any) => {
-        levels[lv][f.key] = params[f.key]
-      })
-    })
+      for (const f of t.param_schema as any[]) {
+        const raw = params[f.key]
+        if (raw === undefined || raw === '') {
+          showToast(`❌ ระดับ ${lv}: ช่อง "${f.label}" ยังว่างอยู่`)
+          return
+        }
+        if (f.type === 'number') {
+          const n = Number(raw)
+          if (!Number.isFinite(n) || (f.min != null && n < f.min) || (f.max != null && n > f.max)) {
+            showToast(`❌ ระดับ ${lv}: "${f.label}" ต้องอยู่ระหว่าง ${f.min} ถึง ${f.max}`)
+            return
+          }
+          levels[lv][f.key] = Math.round(n)
+        } else {
+          levels[lv][f.key] = raw
+        }
+      }
+      // กฎเฉพาะหัวข้อ: เลขต่ำสุดต้องน้อยกว่าเลขสูงสุด
+      if (t.topic === 'prime' && levels[lv].min_num >= levels[lv].max_num) {
+        showToast(`❌ ระดับ ${lv}: เลขต่ำสุดต้องน้อยกว่าเลขสูงสุด`)
+        return
+      }
+    }
     const data = await call('topic-' + t.topic, 'admin_save_monster_topic', { p_topic: t.topic, p_enabled: d.enabled, p_levels: levels }, '✅ บันทึกหัวข้อแล้ว')
     if (data) loadAll(admin.id)
   }
@@ -566,8 +587,7 @@ export default function AdminMonsterPage() {
         {tab === 'stages' && (
           <section className="space-y-4">
             <p className="text-[11px] font-bold text-gray-500">
-              ระดับความยาก 1-5 ของแต่ละหัวข้อตั้งที่แท็บ "ความยากรายหัวข้อ" — ด่านเลือกช่วงระดับ (เช่น 2-4) ระหว่างเล่นเกมจะปรับขึ้น/ลงเองตามที่เด็กตอบถูกผิด
-              และน้ำหนักหัวข้อ = โอกาสที่หัวข้อนั้นจะออก (0 = ไม่ออก)
+              ระดับความยาก 1-5 ของแต่ละหัวข้อตั้งที่แท็บ "ความยากรายหัวข้อ" — น้ำหนักหัวข้อ = โอกาสที่หัวข้อนั้นจะออก (0 = ไม่ออก, ใส่ค่ามากกว่า 0 เฉพาะเรื่องที่ต้องการฝึกหรือผสมได้อิสระ)
             </p>
             {stageDrafts.map((d, idx) => (
               <div key={d.id ?? `new-${idx}`} className={`rounded-3xl border p-4 space-y-3 ${d.enabled ? 'bg-white/95 border-purple-100' : 'bg-gray-50 border-gray-200'}`}>
@@ -625,9 +645,33 @@ export default function AdminMonsterPage() {
                   </label>
                 </div>
 
-                <div>
-                  <p className="text-[11px] font-extrabold text-gray-600 mb-1.5">น้ำหนักหัวข้อที่ออกในด่านนี้ (0 = ไม่ออก, สูง = ออกบ่อย)</p>
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-extrabold text-gray-600">น้ำหนักหัวข้อที่ออกในด่านนี้ (0 = ไม่ออก, สูง = ออกบ่อย)</p>
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          ['add_only', 'เฉพาะบวก'],
+                          ['add_sub', 'ผสม บวก-ลบ'],
+                          ['mul_div', 'ผสม คูณ-หาร'],
+                          ['all_basic', 'ผสม 4 เครื่องหมาย'],
+                          ['prime_only', 'เฉพาะจำนวนเฉพาะ'],
+                          ['poly_only', 'เฉพาะแยกตัวประกอบ'],
+                        ] as [any, string][]
+                      ).map(([pKey, pLabel]) => (
+                        <button
+                          key={pKey}
+                          type="button"
+                          onClick={() => applyPresetWeights(idx, pKey)}
+                          className="px-2 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-extrabold cursor-pointer"
+                        >
+                          {pLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
                     {topics.map((t) => (
                       <label key={t.topic} className={`rounded-xl border px-2 py-1.5 space-y-1 ${Number(d.weights[t.topic]) > 0 ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200 bg-gray-50'}`}>
                         <span className="block text-[10px] font-extrabold text-gray-700 leading-tight">{t.label}{!t.enabled && ' (ปิด)'}</span>
@@ -655,11 +699,8 @@ export default function AdminMonsterPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      patchStage(idx, { reward_coins: d.reward_xp, perfect_bonus_coins: d.perfect_bonus_xp })
-                    }
+                    onClick={() => patchStage(idx, { reward_coins: d.reward_xp, perfect_bonus_coins: d.perfect_bonus_xp })}
                     className="px-4 py-2.5 bg-amber-100 hover:bg-amber-200 text-amber-800 font-extrabold text-xs rounded-2xl cursor-pointer"
-                    title="ตั้งเหรียญให้เท่ากับ XP (ทั้งรางวัลชนะและโบนัส) แล้วกดบันทึก"
                   >
                     ⚖️ ให้เหรียญ = XP
                   </button>
@@ -683,7 +724,7 @@ export default function AdminMonsterPage() {
         {tab === 'topics' && (
           <section className="space-y-3">
             <p className="text-[11px] font-bold text-gray-500">
-              แต่ละหัวข้อมี 5 ระดับความยาก ตั้งช่วงตัวเลขได้เอง กดบันทึกก่อน แล้วกด "🎲 ตัวอย่าง" เพื่อดูโจทย์จริงที่ระดับนั้น
+              แต่ละหัวข้อมี 5 ระดับความยาก ตั้งจำนวนหลัก จำนวนติดลบ เพดานตัวเลข และกด "🎲 ตัวอย่าง" เพื่อสุ่มดูโจทย์จริงได้ทันที
             </p>
             {topics.map((t) => {
               const d = topicDrafts[t.topic]
@@ -740,7 +781,7 @@ export default function AdminMonsterPage() {
                                       />
                                     ) : (
                                       <select
-                                        className="px-1 py-1.5 rounded-lg border border-gray-200 font-bold bg-white"
+                                        className="px-1.5 py-1.5 rounded-lg border border-gray-200 font-bold bg-white"
                                         value={d.levels[String(lv)]?.[f.key] ?? ''}
                                         onChange={(e) =>
                                           setTopicDrafts((prev) => ({
@@ -785,7 +826,7 @@ export default function AdminMonsterPage() {
                             <span className="font-black">ระดับ {lv}:</span>{' '}
                             {samples[`${t.topic}-${lv}`].map((q: any, i: number) => (
                               <span key={i} className="inline-block mr-3">
-                                {q.text.replace('?', q.answer)}
+                                {q.text.includes('?') ? q.text.replace('?', q.answer) : `${q.text} → ${q.answer}`}
                               </span>
                             ))}
                           </div>
@@ -812,7 +853,6 @@ export default function AdminMonsterPage() {
         {tab === 'rewards' && (
           <section className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-4">
             <h2 className="text-sm font-black text-gray-800 flex items-center gap-1.5"><CoinIcon className="w-4 h-4 inline-block align-text-bottom" /> กติการางวัลรวมของเกมนี้</h2>
-            <p className="text-[11px] font-bold text-gray-500">เพื่อกันเด็กเล่นรัวฟาร์มเหรียญ จนเศรษฐกิจของแอปเสียสมดุล (รางวัลต่อด่านตั้งที่แท็บ "ด่านและอสูร")</p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="space-y-1">
                 <span className="text-xs font-extrabold text-gray-600">เหรียญจากเกมนี้สูงสุดต่อวัน (ต่อคน)</span>
@@ -835,14 +875,8 @@ export default function AdminMonsterPage() {
             >
               {busy === 'settings' ? 'กำลังบันทึก...' : '💾 บันทึกรางวัลรวม'}
             </button>
-            <p className="text-[11px] font-bold text-gray-400">
-              ถ้าแพ้ด่าน เด็กได้ XP ปลอบใจครึ่งหนึ่งตามสัดส่วนที่ตอบถูก (ไม่ได้เหรียญ) • เวลาเที่ยงคืนตามเวลาไทยเป็นจุดเริ่มวันใหม่
-            </p>
             <div className="border-t border-dashed border-purple-200 pt-4 space-y-3">
               <h3 className="text-sm font-black text-gray-800">👥 โหมดหลายคน (แข่งกัน / ช่วยกันสู้)</h3>
-              <p className="text-[11px] font-bold text-gray-500">
-                รางวัลคิดเป็นเปอร์เซ็นต์ของรางวัลด่านนั้น (เหรียญและ XP เท่ากัน) ต้องมีผู้เล่นที่ตอบถูกอย่างน้อย 2 คนจึงจะแจกรางวัล และเหรียญยังนับรวมในเพดานต่อวันเดียวกับเกมเดี่ยว
-              </p>
               <label className="flex items-center gap-2 text-xs font-extrabold text-gray-700 cursor-pointer">
                 <input type="checkbox" checked={mp.mp_enabled} onChange={(e) => setMp((p) => ({ ...p, mp_enabled: e.target.checked }))} className="w-4 h-4 accent-purple-600" />
                 เปิดให้เล่นโหมดหลายคน
@@ -938,7 +972,7 @@ export default function AdminMonsterPage() {
                       ))}
                     </div>
                     <div>
-                      <p className="text-xs font-black text-gray-700 mb-2">ความแม่นยำรายหัวข้อ (หัวข้อที่เด็กตอบถูกน้อย = ควรทบทวนในห้องเรียน)</p>
+                      <p className="text-xs font-black text-gray-700 mb-2">ความแม่นยำรายหัวข้อ</p>
                       {stats.topics.length === 0 ? (
                         <p className="text-[11px] font-bold text-gray-400">ยังไม่มีข้อมูล</p>
                       ) : (
@@ -966,7 +1000,6 @@ export default function AdminMonsterPage() {
 
             {statsView === 'users' && (
               <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-                {/* รายชื่อ */}
                 <div className="lg:col-span-2 rounded-3xl bg-white/95 border border-purple-100 p-4 space-y-3">
                   <div className="flex gap-2">
                     <input
@@ -1032,7 +1065,6 @@ export default function AdminMonsterPage() {
                   </div>
                 </div>
 
-                {/* รายละเอียด */}
                 <div className="lg:col-span-3 rounded-3xl bg-white/95 border border-purple-100 p-5">
                   {!detail && <p className="text-center text-sm font-bold text-gray-400 py-16">เลือกนักเรียนทางซ้ายเพื่อดูการวิเคราะห์รายบุคคล</p>}
                   {detail?.loading && detailLoading && <p className="text-center text-sm font-bold text-gray-400 py-16">⏳ กำลังวิเคราะห์...</p>}
