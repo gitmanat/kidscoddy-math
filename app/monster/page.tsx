@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
-import { RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
+import { PolyAnswerBox, polyStep, Caret, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -1075,19 +1075,12 @@ export default function MonsterPage() {
           <>
             <div className="rounded-2xl bg-white border-2 border-purple-300 px-4 py-2.5 text-center min-h-[3.5rem] flex flex-col items-center justify-center">
               {isPoly ? (
-                <div className="text-xl font-black text-purple-800 tracking-wide">
-                  (x{' '}
-                  <span className={`px-2 py-0.5 rounded-lg mx-0.5 ${polyParts[0]?.startsWith('-') ? 'bg-rose-100 text-rose-700' : 'bg-purple-100 text-purple-800'}`}>
-                    {formatPolyTerm(polyParts[0])}
-                  </span>
-                  )(x{' '}
-                  <span className={`px-2 py-0.5 rounded-lg mx-0.5 ${polyParts[1]?.startsWith('-') ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-800'}`}>
-                    {formatPolyTerm(polyParts[1])}
-                  </span>
-                  )
-                </div>
+                <PolyAnswerBox input={input} />
               ) : (
-                <span className="text-3xl font-black text-purple-700 tracking-widest">{input || <span className="text-gray-300">?</span>}</span>
+                <span className="text-3xl font-black text-purple-700 tracking-widest">
+                  {input}
+                  <Caret />
+                </span>
               )}
             </div>
 
@@ -1111,7 +1104,7 @@ export default function MonsterPage() {
                   onClick={toggleSignCurrentToken}
                   className="h-13 sm:h-14 rounded-2xl bg-amber-100 border-2 border-amber-300 active:scale-95 disabled:opacity-60 text-lg font-black text-amber-800 cursor-pointer"
                 >
-                  +/-
+                  +/− สลับ
                 </button>
               ) : (
                 <button
@@ -1138,6 +1131,7 @@ export default function MonsterPage() {
                   type="button"
                   disabled={busy || !input.trim() || input.trim().split(/\s+/).length >= 2}
                   onClick={addSpaceToken}
+                  style={polyStep(input) === 'a_filled' ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
                   className="h-13 sm:h-14 rounded-2xl bg-indigo-100 border-2 border-indigo-300 active:scale-95 disabled:opacity-40 text-sm font-black text-indigo-800 cursor-pointer"
                 >
                   ␣ ถัดไป
@@ -1169,6 +1163,7 @@ export default function MonsterPage() {
                   type="button"
                   disabled={busy || !canSend()}
                   onClick={send}
+                  style={polyStep(input) === 'b_filled' ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
                   className={`${allowNeg ? 'col-span-2' : 'col-span-3'} h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 active:scale-95 disabled:opacity-40 text-white text-base font-black shadow-md transition cursor-pointer`}
                 >
                   ✓ ส่งคำตอบ

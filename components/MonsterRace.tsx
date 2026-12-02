@@ -339,6 +339,9 @@ export function RaceStyles() {
       @keyframes mr-hero{0%{transform:scale(.2) rotate(-20deg);opacity:0}55%{transform:scale(1.25) rotate(8deg);opacity:1}75%{transform:scale(.95) rotate(-3deg)}100%{transform:scale(1) rotate(0)}}
       @keyframes mr-fall{0%{transform:translate3d(0,-12vh,0) rotate(0);opacity:1}100%{transform:translate3d(var(--dx,0px),112vh,0) rotate(var(--rot,720deg));opacity:.9}}
       @keyframes mr-glow{0%,100%{box-shadow:0 0 0 0 rgba(251,191,36,0)}50%{box-shadow:0 0 28px 6px rgba(251,191,36,.55)}}
+      @keyframes mr-caret{0%,49%{opacity:1}50%,100%{opacity:0}}
+      @keyframes mr-nudge{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(99,102,241,.55)}50%{transform:scale(1.07);box-shadow:0 0 0 8px rgba(99,102,241,0)}}
+      @keyframes mr-point{0%,100%{transform:translateX(0)}50%{transform:translateX(4px)}}
       .mr-run{transform-origin:50% 100%;animation:mr-stride var(--stride,.42s) ease-in-out var(--dly,0s) infinite}
       .mr-run[data-fx="stumble"]{animation:mr-stumble .5s ease-out 0s both}
       .mr-run[data-fx="attack"]{animation:mr-attack .42s ease-out 0s both}
@@ -354,6 +357,84 @@ export function RaceStyles() {
       .mr-monster[data-m="lunge"]{animation:mr-lunge .9s cubic-bezier(.3,.7,.3,1) forwards}
       @media (prefers-reduced-motion: reduce){.mr-run[data-fx="run"],.mr-monster[data-m="idle"]{animation:none}}
     `}</style>
+  )
+}
+
+/* ───────────────────────── ช่องพิมพ์คำตอบ ───────────────────────── */
+
+/** เคอร์เซอร์กะพริบ บอกว่าตอนนี้พิมพ์อยู่ตรงนี้ */
+export function Caret({ className = '' }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-block w-[3px] h-[1em] bg-purple-600 rounded-sm align-middle ml-0.5 ${className}`}
+      style={{ animation: 'mr-caret 1s steps(1) infinite' }}
+    />
+  )
+}
+
+export type PolyStep = 'a_empty' | 'a_filled' | 'b_empty' | 'b_filled'
+
+/** ตอนนี้เด็กอยู่ขั้นไหนของคำตอบแบบ (x ± a)(x ± b) */
+export function polyStep(input: string): PolyStep {
+  const parts = input.split(' ')
+  const idx = parts.length >= 2 ? 1 : 0
+  const filled = (parts[idx] ?? '').replace('-', '').length > 0
+  return idx === 0 ? (filled ? 'a_filled' : 'a_empty') : filled ? 'b_filled' : 'b_empty'
+}
+
+const POLY_HINT: Record<PolyStep, { text: string; tone: string; point?: boolean }> = {
+  a_empty: { text: '① พิมพ์ตัวเลขช่องแรก • ติดลบ? กด +/− ', tone: 'text-purple-700' },
+  a_filled: { text: 'กด “ถัดไป” เพื่อไปช่องที่สอง', tone: 'text-indigo-700', point: true },
+  b_empty: { text: '② ช่องที่สอง พิมพ์ตัวเลข • ติดลบ? กด +/−', tone: 'text-purple-700' },
+  b_filled: { text: 'พร้อมแล้ว! กด “ส่งคำตอบ”', tone: 'text-emerald-700', point: true },
+}
+
+/** แสดง (x ± a)(x ± b) พร้อมไฮไลต์ช่องที่กำลังพิมพ์ + คำแนะนำขั้นต่อไป */
+export function PolyAnswerBox({ input, compact = false }: { input: string; compact?: boolean }) {
+  const parts = input.split(' ')
+  const active = parts.length >= 2 ? 1 : 0
+  const step = polyStep(input)
+  const hint = POLY_HINT[step]
+
+  const slot = (i: 0 | 1) => {
+    const raw = parts[i] ?? ''
+    const neg = raw.startsWith('-')
+    const digits = raw.replace('-', '')
+    const isActive = active === i
+    const started = i === 0 || parts.length >= 2
+    return (
+      <span className="relative inline-flex">
+        <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[9px] font-black text-gray-400">{i === 0 ? '①' : '②'}</span>
+        <span
+          className={`inline-flex items-center justify-center gap-0.5 rounded-xl border-2 mx-0.5 transition-all duration-150 ${
+            compact ? 'px-1.5 py-0.5 min-w-[2.6rem]' : 'px-2 py-0.5 min-w-[3.2rem]'
+          } ${
+            isActive
+              ? 'border-purple-500 bg-white ring-4 ring-purple-200 scale-110 shadow'
+              : started && digits
+                ? `border-transparent ${neg ? 'bg-rose-100' : 'bg-emerald-100'}`
+                : 'border-dashed border-gray-300 bg-gray-50'
+          }`}
+        >
+          {started && <span className={`font-black ${neg ? 'text-rose-600' : 'text-emerald-600'}`}>{neg ? '−' : '+'}</span>}
+          <span className={neg ? 'text-rose-700' : 'text-gray-800'}>{digits}</span>
+          {isActive ? <Caret /> : !digits && <span className="text-gray-300">?</span>}
+        </span>
+      </span>
+    )
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <div className={`font-black text-purple-800 tracking-wide flex items-center ${compact ? 'text-lg pt-2' : 'text-2xl pt-2.5'}`}>
+        (x{slot(0)})(x{slot(1)})
+      </div>
+      <p className={`font-black inline-flex items-center gap-1 ${hint.tone} ${compact ? 'text-[10px]' : 'text-xs'}`}>
+        {hint.point && <span aria-hidden="true" style={{ animation: 'mr-point .7s ease-in-out infinite' }}>👉</span>}
+        {hint.text}
+      </p>
+    </div>
   )
 }
 
