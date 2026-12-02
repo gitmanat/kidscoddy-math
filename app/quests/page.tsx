@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { CoinIcon } from '@/components/CoinIcon'
@@ -62,6 +62,9 @@ export default function SpecialQuestsPage() {
   const [viewMode, setViewMode] = useState<'day' | 'backlog'>('day')
   const [statusTab, setStatusTab] = useState<'todo' | 'done' | 'all'>('todo')
   const [showAll, setShowAll] = useState(false)
+  // แจ้งเด็กว่าระบบดึงภารกิจค้างมาให้เอง (เพราะวันนี้ไม่มีภารกิจ)
+  const [autoNotice, setAutoNotice] = useState(false)
+  const autoPickedRef = useRef(false)
 
   useEffect(() => {
     // กำหนดวันที่ปัจจุบัน (เวลาท้องถิ่น) เฉพาะฝั่ง Client ป้องกัน Error Prerender
@@ -242,7 +245,21 @@ export default function SpecialQuestsPage() {
     setSelectedDate(d)
     setViewMode('day')
     setShowAll(false)
+    setAutoNotice(false)
   }
+
+  // ถ้าวันนี้ไม่มีภารกิจเลย → ดึงภารกิจวันอื่นที่ยังไม่ได้ทำ (และยังทำทัน) มาแสดงให้อัตโนมัติ (ครั้งเดียวตอนเปิดหน้า)
+  // หมายเหตุ: ภารกิจที่ยังไม่ถึงวันเปิดทำไม่ได้ จึงไม่ดึงมา
+  useEffect(() => {
+    if (loading || !todayStr || autoPickedRef.current) return
+    autoPickedRef.current = true
+    if ((dateSummary[todayStr]?.total || 0) > 0) return
+    if (backlogItems.length > 0) {
+      setViewMode('backlog')
+      setAutoNotice(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, todayStr, dateSummary, backlogItems])
 
   const filteredItems = useMemo(() => {
     let list: QuestItem[]
@@ -306,7 +323,9 @@ export default function SpecialQuestsPage() {
             <h2 className="text-xl font-black mb-1">🔥 กระดานภารกิจท้าทายประจำวัน</h2>
             <p className="text-xs text-red-100">
               {todaySummary.total === 0
-                ? 'วันนี้ยังไม่มีภารกิจพิเศษ เลือกดูภารกิจวันอื่นได้ด้านล่าง'
+                ? backlogItems.length > 0
+                  ? 'วันนี้ยังไม่มีภารกิจใหม่ เลยดึงภารกิจที่ยังไม่ได้ทำจากวันก่อนๆ มาให้ด้านล่างแล้ว!'
+                  : 'วันนี้ยังไม่มีภารกิจพิเศษ เลือกดูภารกิจวันอื่นได้ด้านล่าง'
                 : todaySummary.open > 0
                 ? `วันนี้เหลืออีก ${todaySummary.open} ภารกิจ พิชิตเพื่อกวาดเหรียญทองและ XP ไปอัปเกรดตัวละครกัน!`
                 : '🎉 วันนี้พิชิตภารกิจครบแล้ว เก่งมาก!'}
@@ -376,7 +395,9 @@ export default function SpecialQuestsPage() {
           <div>
             <div className="flex justify-between items-center text-xs font-bold mb-1.5">
               <span className="text-gray-600">
-                {daySummary.total > 0
+                {viewMode === 'backlog'
+                  ? `📌 ภารกิจค้าง ${backlogItems.length} ภารกิจ จาก ${backlogDayCount} วัน`
+                  : daySummary.total > 0
                   ? `พิชิตแล้ว ${daySummary.done} / ${daySummary.total} ภารกิจ`
                   : 'ไม่มีภารกิจในวันที่เลือก'}
               </span>
@@ -453,6 +474,15 @@ export default function SpecialQuestsPage() {
             </span>
             <span className="text-xs font-black text-amber-700">ดูภารกิจค้าง →</span>
           </button>
+        )}
+        {autoNotice && viewMode === 'backlog' && (
+          <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200">
+            <span className="text-3xl shrink-0">📭</span>
+            <div className="min-w-0">
+              <p className="text-sm font-black text-sky-900">วันนี้ไม่มีภารกิจใหม่!</p>
+              <p className="text-xs font-bold text-sky-700">เลยดึงภารกิจที่ยังไม่ได้พิชิตจากวันก่อนๆ มาให้แล้ว รีบลุยก่อนหมดเขตนะ 💪</p>
+            </div>
+          </div>
         )}
         {viewMode === 'backlog' && (
           <div className="w-full flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 bg-amber-50 border border-amber-300 rounded-2xl">
