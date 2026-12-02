@@ -6,6 +6,18 @@ import { supabase } from '@/lib/supabase'
 import 'katex/dist/katex.min.css'
 import { InlineMath } from 'react-katex'
 import AssignDateField, { toLocalDateStr } from '@/components/AssignDateField'
+import {
+  circled,
+  isMultiChoice,
+  parseChoices,
+  normalizeMulti,
+  toMultiString,
+  formatMultiAnswer,
+  validateChoiceInput,
+  DEFAULT_CHOICE_COUNT,
+  MAX_CHOICES,
+  MIN_CHOICES,
+} from '@/lib/multiChoice'
 
 // วันของชุดโจทย์ = target_date (ถ้าไม่มีใช้วันที่สร้างตามเวลาเครื่อง)
 const getSetDay = (set: any): string => {
@@ -26,6 +38,8 @@ type ImportRow = {
   correct_answer: string
   solution_text: string
   image_url: string | null
+  answer_type: 'text' | 'multi_choice'
+  choices: string[]
 }
 
 const SAMPLE_JSON = JSON.stringify(
@@ -40,10 +54,61 @@ const SAMPLE_JSON = JSON.stringify(
       correct_answer: '42',
       solution_text: 'เครื่องหมายเหมือนกัน ผลคูณเป็นบวก $6 \\times 7 = 42$',
     },
+    {
+      question_text: 'ข้อใดเป็นจำนวนเฉพาะ (เลือกได้มากกว่า 1 ข้อ)',
+      answer_type: 'multi_choice',
+      choices: ['$2$', '$9$', '$11$', '$15$'],
+      correct_answer: '1,3',
+      solution_text: '2 และ 11 มีตัวประกอบแค่ 1 กับตัวมันเอง',
+    },
   ],
   null,
   2
 )
+
+// 🤖 พรอมต์สำหรับให้ AI (ChatGPT / Claude / Gemini) แปลงข้อสอบเป็น JSON ให้พร้อมนำเข้า
+const AI_PROMPT = [
+  'คุณคือผู้ช่วยแปลงข้อสอบให้เป็นไฟล์ JSON สำหรับระบบแบบฝึกหัดออนไลน์ (คณิตศาสตร์ / วิทยาศาสตร์ / วิชาอื่นๆ)',
+  'งานของคุณ: แปลงข้อสอบที่ฉันให้ (ข้อความ รูป หรือไฟล์แนบ) เป็น JSON Array ตามรูปแบบด้านล่าง',
+  'ตอบกลับเป็น JSON ล้วนๆ ในบล็อกโค้ดเดียว ห้ามมีคำอธิบายหรือข้อความอื่นปน',
+  '',
+  '== ชนิดของข้อสอบ (เลือกให้ตรงกับแต่ละข้อ ผสมกันในชุดเดียวได้) ==',
+  '',
+  '1) แบบพิมพ์คำตอบ (ค่าเริ่มต้น) ใช้กับข้อที่ตอบเป็นตัวเลข เศษส่วน หรือสมการ',
+  '{ "question_text": "...", "correct_answer": "5", "solution_text": "..." }',
+  '',
+  '2) แบบตัวเลือก เลือกได้หลายข้อ (เหมือนข้อสอบ TEDET) ใช้กับข้อที่มีตัวเลือก ①②③④',
+  '{ "question_text": "...", "answer_type": "multi_choice", "choices": ["...", "...", "...", "..."], "correct_answer": "1,3", "solution_text": "..." }',
+  '',
+  '== กฎสำคัญ ==',
+  '- choices มี 2-6 ข้อ (ส่วนใหญ่ 4 ข้อ) ใส่เฉพาะเนื้อหาของตัวเลือก ห้ามใส่ ① ② 1) หรือ ก. นำหน้า เพราะระบบใส่เลขให้เอง',
+  '- correct_answer ของแบบตัวเลือก = เลขลำดับข้อที่ถูก คั่นด้วยจุลภาค เช่น "1,3" (ถูกข้อเดียวใส่ "2" / ถูกทั้งหมดใส่ "1,2,3,4")',
+  '- ถ้าโจทย์ระบุว่าตอบถูกได้มากกว่า 1 ข้อ หรือให้เลือกทุกข้อที่ถูก ให้ใช้แบบตัวเลือกเสมอ นักเรียนต้องเลือกให้ครบจึงได้คะแนน',
+  '- ถ้าโจทย์ไม่ได้ให้ตัวเลือกมา และตอบเป็นค่าเดียว ให้ใช้แบบพิมพ์คำตอบ โดย correct_answer ใส่เฉพาะคำตอบสุดท้ายแบบสั้น เช่น 5 หรือ 3/4 หรือ x=5',
+  '- ข้อที่มีรูปภาพ: เขียนโจทย์ให้อ่านรู้เรื่องโดยไม่ต้องเห็นรูป หรืออ้างอิงเช่น "(ดูรูปที่ 1)" และไม่ต้องใส่ image_url เพราะฉันจะอัปโหลดรูปเองภายหลัง',
+  '- สมการใช้ LaTeX คร่อมด้วย $...$ เช่น $\\\\frac{1}{2}$ และใน JSON ต้องเขียน backslash สองตัวเสมอ (\\\\frac, \\\\times, \\\\sqrt) การขึ้นบรรทัดใหม่ใช้ \\n',
+  '- solution_text = วิธีทำ/เฉลยแบบกระชับ (ไม่บังคับ แต่ช่วยใส่ให้ถ้าทำได้) ใช้ \\n แยกบรรทัด',
+  '- ถ้าข้อสอบไม่มีเฉลยให้: คิดเฉลยเอง และใส่ solution_text ขึ้นต้นด้วย "⚠️ ตรวจเฉลยอีกครั้ง:" เพื่อให้ฉันตรวจ',
+  '- ไม่ต้องใส่ order_num (ระบบเรียงลำดับให้เอง) และเรียงข้อตามลำดับในข้อสอบ',
+  '- คงภาษาเดิมของข้อสอบไว้ ห้ามแปลหรือเปลี่ยนความหมาย',
+  '',
+  '== ตัวอย่างผลลัพธ์ที่ถูกต้อง ==',
+  SAMPLE_JSON,
+  '',
+  '== ข้อสอบของฉัน (วางข้อความ หรือแนบรูป/ไฟล์ต่อจากบรรทัดนี้) ==',
+].join('\n')
+
+// ตัดรั้วโค้ด ```json ... ``` และข้อความที่ AI พูดนำ/ปิดท้ายออก เหลือเฉพาะ JSON
+const stripFences = (text: string) => {
+  const x = text.trim().replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```$/, '')
+  const a = x.search(/[\[{]/)
+  const b = Math.max(x.lastIndexOf(']'), x.lastIndexOf('}'))
+  return a >= 0 && b > a ? x.slice(a, b + 1) : x
+}
+
+// ตัดเลขนำหน้าที่ AI ชอบใส่ในตัวเลือก เช่น "① ...", "1) ...", "(2) ..." (ไม่แตะตัวเลขที่เป็นเนื้อหา เช่น "2 และ 3")
+const stripChoiceLabel = (c: string) =>
+  c.replace(/^\s*(?:[①②③④⑤⑥]|\(?[1-6][.)]\)?(?=\s))\s*/, '').trim()
 
 // อักขระแท็บ/backspace/formfeed/CR ที่โผล่มาเพราะเขียน \times \frac \beta \right ใน JSON แบบ backslash เดียว
 const CONTROL_CHARS = /[\u0008\u0009\u000C\u000D]/
@@ -54,7 +119,7 @@ function parseProblemsJson(input: string, startOrder: number) {
 
   let data: any
   try {
-    data = JSON.parse(input)
+    data = JSON.parse(stripFences(input))
   } catch (e: any) {
     result.fatal = `รูปแบบ JSON ไม่ถูกต้อง: ${e.message}`
     return result
@@ -73,13 +138,23 @@ function parseProblemsJson(input: string, startOrder: number) {
   data.forEach((item: any, i: number) => {
     const no = i + 1
     const question = String(item?.question_text ?? item?.question ?? '').trim()
-    const answer = String(item?.correct_answer ?? item?.answer ?? '').trim()
+    const rawChoices = item?.choices ?? item?.options
+    const choices: string[] = Array.isArray(rawChoices) ? rawChoices.map((c: any) => stripChoiceLabel(String(c ?? ''))) : []
+    const isMulti = item?.answer_type === 'multi_choice' || choices.length > 0
+    const rawAnswer = item?.correct_answer ?? item?.answer ?? ''
+    // multi_choice: เก็บเป็น "1,3" (รับได้ทั้ง "1,3" / "①③" / [1,3])
+    const answer = isMulti ? toMultiString(normalizeMulti(rawAnswer)) : String(rawAnswer).trim()
     const solution = String(item?.solution_text ?? item?.solution ?? '').trim()
     const image = String(item?.image_url ?? '').trim()
 
     if (!question) result.errors.push(`ข้อที่ ${no}: ไม่มี question_text`)
-    if (!answer) result.errors.push(`ข้อที่ ${no}: ไม่มี correct_answer`)
-    if (CONTROL_CHARS.test(question + answer + solution)) {
+    if (isMulti) {
+      const msg = validateChoiceInput(choices, normalizeMulti(rawAnswer))
+      if (msg) result.errors.push(`ข้อที่ ${no}: ${msg}`)
+    } else if (!answer) {
+      result.errors.push(`ข้อที่ ${no}: ไม่มี correct_answer`)
+    }
+    if (CONTROL_CHARS.test(question + answer + solution + choices.join(''))) {
       result.warnings.push(
         `ข้อที่ ${no}: พบอักขระแท็บ/ขึ้นบรรทัดแปลกๆ น่าจะมาจาก \\times \\frac ที่เขียน backslash ตัวเดียว (ใน JSON ต้องเขียนเป็น \\\\times)`
       )
@@ -91,6 +166,8 @@ function parseProblemsJson(input: string, startOrder: number) {
       correct_answer: answer,
       solution_text: solution,
       image_url: image || null,
+      answer_type: isMulti ? 'multi_choice' : 'text',
+      choices: isMulti ? choices : [],
     })
   })
 
@@ -131,6 +208,148 @@ function RenderMathText({ text }: { text: string }) {
   )
 }
 
+// 🔀 แท็บเลือกชนิดข้อสอบ: พิมพ์คำตอบ (แบบเดิม) / ตัวเลือกหลายข้อ (TEDET)
+function AnswerTypeTabs({ value, onChange }: { value: 'text' | 'multi_choice'; onChange: (v: 'text' | 'multi_choice') => void }) {
+  const tabs: { key: 'text' | 'multi_choice'; icon: string; title: string; sub: string }[] = [
+    { key: 'text', icon: '✏️', title: 'พิมพ์คำตอบ', sub: 'แบบเดิม (ตัวเลข / เศษส่วน / สมการ)' },
+    { key: 'multi_choice', icon: '☑️', title: 'ตัวเลือก 1-4 (เลือกได้หลายข้อ)', sub: 'แบบข้อสอบ TEDET' },
+  ]
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 bg-gray-100 rounded-2xl">
+      {tabs.map((t) => (
+        <button
+          key={t.key}
+          type="button"
+          onClick={() => onChange(t.key)}
+          className={`text-left px-4 py-2.5 rounded-xl transition cursor-pointer ${
+            value === t.key ? 'bg-white shadow-md ring-2 ring-purple-400' : 'hover:bg-white/60'
+          }`}
+        >
+          <span className="block text-sm font-extrabold text-gray-800">
+            {t.icon} {t.title}
+          </span>
+          <span className="block text-[11px] font-semibold text-gray-500">{t.sub}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// ☑️ ตัวแก้ไขตัวเลือก: พิมพ์ข้อความแต่ละข้อ + ติ๊กช่อง "ถูก" ได้หลายข้อ (ติ๊กทั้งหมดก็ได้)
+function ChoiceEditor({
+  choices,
+  setChoices,
+  correct,
+  setCorrect,
+}: {
+  choices: string[]
+  setChoices: (c: string[]) => void
+  correct: number[]
+  setCorrect: (c: number[]) => void
+}) {
+  const toggle = (n: number) =>
+    setCorrect(correct.includes(n) ? correct.filter((x) => x !== n) : [...correct, n].sort((a, b) => a - b))
+  const update = (i: number, v: string) => setChoices(choices.map((c, idx) => (idx === i ? v : c)))
+  const remove = (i: number) => {
+    setChoices(choices.filter((_, idx) => idx !== i))
+    // เลื่อนเลขเฉลยที่อยู่หลังข้อที่ลบ ขึ้นมา 1
+    setCorrect(correct.filter((n) => n !== i + 1).map((n) => (n > i + 1 ? n - 1 : n)))
+  }
+
+  return (
+    <div className="p-4 bg-purple-50/60 rounded-2xl border border-purple-200 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="font-extrabold text-purple-900">☑️ ตัวเลือกคำตอบ</label>
+        <span className="text-[11px] font-bold text-purple-700">
+          ติ๊กช่อง “ถูก” ได้หลายข้อ (ติ๊กทั้งหมดก็ได้) — นักเรียนต้องเลือกให้ตรงครบจึงได้คะแนน
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        {choices.map((c, i) => {
+          const isRight = correct.includes(i + 1)
+          return (
+            <div key={i} className={`rounded-xl border p-2.5 space-y-1.5 ${isRight ? 'bg-emerald-50 border-emerald-300' : 'bg-white border-gray-200'}`}>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 shrink-0 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={isRight}
+                    onChange={() => toggle(i + 1)}
+                    className="w-5 h-5 accent-emerald-600 cursor-pointer"
+                  />
+                  <span className={`text-[11px] font-extrabold ${isRight ? 'text-emerald-700' : 'text-gray-400'}`}>ถูก</span>
+                </label>
+                <span className="text-lg font-black text-purple-700 shrink-0 w-6 text-center">{circled(i + 1)}</span>
+                <input
+                  type="text"
+                  value={c}
+                  onChange={(e) => update(i, e.target.value)}
+                  placeholder={`ข้อความตัวเลือก ${circled(i + 1)} (ใช้ $...$ สำหรับสมการได้)`}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-200 text-sm font-semibold focus:ring-2 focus:ring-purple-500 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => remove(i)}
+                  disabled={choices.length <= MIN_CHOICES}
+                  title="ลบตัวเลือกนี้"
+                  className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 disabled:opacity-30 disabled:cursor-not-allowed text-rose-600 rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  🗑️
+                </button>
+              </div>
+              {c.includes('$') && (
+                <div className="pl-[4.5rem] text-sm text-gray-700">
+                  <RenderMathText text={c} />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => choices.length < MAX_CHOICES && setChoices([...choices, ''])}
+          disabled={choices.length >= MAX_CHOICES}
+          className="px-3.5 py-2 bg-white hover:bg-purple-100 disabled:opacity-40 disabled:cursor-not-allowed border border-purple-300 text-purple-700 font-extrabold rounded-xl text-xs cursor-pointer"
+        >
+          + เพิ่มตัวเลือก ({choices.length}/{MAX_CHOICES})
+        </button>
+        <span className="text-xs font-extrabold text-emerald-700">
+          ✅ เฉลย: {correct.length > 0 ? correct.map(circled).join(' ') : 'ยังไม่ได้ติ๊ก'}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+// แสดงตัวเลือกในรายการข้อสอบ (ข้อที่ถูกขึ้นสีเขียว)
+function ChoiceList({ choices, correct }: { choices: string[]; correct: number[] }) {
+  return (
+    <div className="space-y-1.5 mt-2">
+      {choices.map((c, i) => {
+        const isRight = correct.includes(i + 1)
+        return (
+          <div
+            key={i}
+            className={`flex items-start gap-2 px-3 py-2 rounded-xl border text-sm font-semibold ${
+              isRight ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-gray-200 text-gray-700'
+            }`}
+          >
+            <span className="font-black text-purple-700 shrink-0">{circled(i + 1)}</span>
+            <div className="flex-1 min-w-0">
+              <RenderMathText text={c} />
+            </div>
+            {isRight && <span className="text-emerald-600 font-black shrink-0">✓</span>}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function AdminProblemContent({ params }: { params: Promise<{ setId: string }> }) {
   const resolvedParams = use(params)
   const setId = resolvedParams.setId
@@ -146,6 +365,10 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
   const [imageUrl, setImageUrl] = useState('')
   const [uploadingImg, setUploadingImg] = useState(false)
   const [correctAnswer, setCorrectAnswer] = useState('')
+  // ☑️ ข้อสอบแบบตัวเลือก (เลือกได้หลายข้อ)
+  const [answerType, setAnswerType] = useState<'text' | 'multi_choice'>('text')
+  const [choices, setChoices] = useState<string[]>(Array(DEFAULT_CHOICE_COUNT).fill(''))
+  const [correctSet, setCorrectSet] = useState<number[]>([])
   const [solutionText, setSolutionText] = useState('')
   const [orderNum, setOrderNum] = useState(1)
   const [isAdding, setIsAdding] = useState(false)
@@ -156,6 +379,8 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
   const [jsonInput, setJsonInput] = useState('')
   const [importMsg, setImportMsg] = useState('')
   const [importing, setImporting] = useState(false)
+  const [showAiPrompt, setShowAiPrompt] = useState(false)
+  const [promptCopied, setPromptCopied] = useState(false)
 
   // 📅 State สำหรับ "วันของการบ้าน" ของชุดนี้
   const [setDate, setSetDate] = useState('')
@@ -174,6 +399,9 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
   const [editQuestionText, setEditQuestionText] = useState('')
   const [editImageUrl, setEditImageUrl] = useState('')
   const [editCorrectAnswer, setEditCorrectAnswer] = useState('')
+  const [editAnswerType, setEditAnswerType] = useState<'text' | 'multi_choice'>('text')
+  const [editChoices, setEditChoices] = useState<string[]>(Array(DEFAULT_CHOICE_COUNT).fill(''))
+  const [editCorrectSet, setEditCorrectSet] = useState<number[]>([])
   const [editSolutionText, setEditSolutionText] = useState('')
   const [isUpdating, setIsUpdating] = useState(false)
 
@@ -333,6 +561,22 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
     e.target.value = '' // เลือกไฟล์เดิมซ้ำได้
   }
 
+  // 📋 คัดลอกพรอมต์สำหรับ AI
+  const handleCopyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(AI_PROMPT)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = AI_PROMPT
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    setPromptCopied(true)
+    setTimeout(() => setPromptCopied(false), 2000)
+  }
+
   // นำเข้าข้อสอบทั้งชุดในครั้งเดียว (ถ้ามีข้อใดผิดพลาดจะไม่บันทึกเลย)
   const handleImportProblems = async () => {
     setImportMsg('')
@@ -364,7 +608,8 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
         order_num: r.order_num,
         question_text: r.question_text,
         image_url: r.image_url,
-        answer_type: 'text',
+        answer_type: r.answer_type,
+        ...(r.answer_type === 'multi_choice' ? { choices: r.choices } : {}),
         correct_answer: r.correct_answer,
         solution_text: r.solution_text,
       }))
@@ -386,7 +631,18 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
     e.preventDefault()
     setErrorMsg('')
 
-    if (!questionText.trim() || !correctAnswer.trim()) {
+    const isMulti = answerType === 'multi_choice'
+    if (!questionText.trim()) {
+      setErrorMsg('กรุณากรอกโจทย์คำถาม')
+      return
+    }
+    if (isMulti) {
+      const msg = validateChoiceInput(choices, correctSet)
+      if (msg) {
+        setErrorMsg(msg)
+        return
+      }
+    } else if (!correctAnswer.trim()) {
       setErrorMsg('กรุณากรอกโจทย์คำถามและคำตอบที่ถูกต้อง')
       return
     }
@@ -397,8 +653,10 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
         order_num: orderNum,
         question_text: questionText.trim(),
         image_url: imageUrl.trim() || null,
-        answer_type: 'text',
-        correct_answer: correctAnswer.trim(),
+        answer_type: isMulti ? 'multi_choice' : 'text',
+        // ส่ง choices เฉพาะข้อแบบตัวเลือก (ข้อแบบเดิมไม่แตะคอลัมน์นี้ จึงใช้ได้แม้ยังไม่ได้เพิ่มคอลัมน์)
+        ...(isMulti ? { choices: choices.map((c) => c.trim()) } : {}),
+        correct_answer: isMulti ? toMultiString(correctSet) : correctAnswer.trim(),
         solution_text: solutionText.trim(),
       })
 
@@ -408,6 +666,8 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
         setQuestionText('')
         setImageUrl('')
         setCorrectAnswer('')
+        setChoices(Array(DEFAULT_CHOICE_COUNT).fill(''))
+        setCorrectSet([])
         setSolutionText('')
         setIsAdding(false)
         fetchSetAndProblems()
@@ -423,7 +683,17 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
     setEditOrderNum(prob.order_num)
     setEditQuestionText(prob.question_text || '')
     setEditImageUrl(prob.image_url || '')
-    setEditCorrectAnswer(prob.correct_answer || '')
+    setEditCorrectAnswer(isMultiChoice(prob) ? '' : prob.correct_answer || '')
+    if (isMultiChoice(prob)) {
+      const existing = parseChoices(prob.choices)
+      setEditAnswerType('multi_choice')
+      setEditChoices(existing.length > 0 ? existing : Array(DEFAULT_CHOICE_COUNT).fill(''))
+      setEditCorrectSet(normalizeMulti(prob.correct_answer))
+    } else {
+      setEditAnswerType('text')
+      setEditChoices(Array(DEFAULT_CHOICE_COUNT).fill(''))
+      setEditCorrectSet([])
+    }
     setEditSolutionText(prob.solution_text || '')
     setIsAdding(false)
   }
@@ -431,7 +701,18 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
   // บันทึกการแก้ไขโจทย์เดิม
   const handleUpdateProblem = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!editingId || !editQuestionText.trim() || !editCorrectAnswer.trim()) return
+    if (!editingId || !editQuestionText.trim()) return
+    const isMulti = editAnswerType === 'multi_choice'
+    if (isMulti) {
+      const msg = validateChoiceInput(editChoices, editCorrectSet)
+      if (msg) {
+        alert(msg)
+        return
+      }
+    } else if (!editCorrectAnswer.trim()) {
+      return
+    }
+    const wasMulti = isMultiChoice(problems.find((p) => p.id === editingId))
 
     setIsUpdating(true)
     try {
@@ -441,7 +722,10 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
           order_num: editOrderNum,
           question_text: editQuestionText.trim(),
           image_url: editImageUrl.trim() || null,
-          correct_answer: editCorrectAnswer.trim(),
+          answer_type: isMulti ? 'multi_choice' : 'text',
+          // ข้อแบบเดิมที่ไม่เคยเป็นตัวเลือก จะไม่แตะคอลัมน์ choices
+          ...(isMulti ? { choices: editChoices.map((c) => c.trim()) } : wasMulti ? { choices: null } : {}),
+          correct_answer: isMulti ? toMultiString(editCorrectSet) : editCorrectAnswer.trim(),
           solution_text: editSolutionText.trim(),
         })
         .eq('id', editingId)
@@ -612,6 +896,44 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
               </span>
             </div>
 
+            {/* 🤖 ให้ AI ช่วยสร้าง JSON */}
+            <div className="p-4 bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200 rounded-2xl space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-extrabold text-sky-900 text-sm">🤖 ให้ AI สร้าง JSON ให้ (ChatGPT / Claude / Gemini)</p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyPrompt}
+                    className="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white font-extrabold rounded-xl shadow cursor-pointer"
+                  >
+                    {promptCopied ? '✅ คัดลอกแล้ว!' : '📋 คัดลอกพรอมต์'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAiPrompt((v) => !v)}
+                    className="px-3 py-2 bg-white hover:bg-sky-100 border border-sky-300 text-sky-800 font-bold rounded-xl cursor-pointer"
+                  >
+                    {showAiPrompt ? 'ซ่อนพรอมต์' : '👁️ ดูพรอมต์'}
+                  </button>
+                </div>
+              </div>
+              <ol className="list-decimal pl-5 space-y-0.5 text-sky-900 font-semibold leading-relaxed">
+                <li>กด “คัดลอกพรอมต์” แล้ววางในแชทของ AI</li>
+                <li>วางข้อสอบต่อท้าย หรือแนบรูป/ไฟล์ข้อสอบ (รองรับทั้งแบบพิมพ์คำตอบและแบบตัวเลือกหลายข้อ)</li>
+                <li>คัดลอกผลลัพธ์ JSON ที่ AI ตอบมาวางในช่องด้านล่างได้เลย (มี ```json ครอบอยู่ก็ได้ ระบบตัดให้เอง) แล้วตรวจตัวอย่างก่อนกดนำเข้า</li>
+                <li>ข้อที่มีรูปประกอบ: นำเข้าก่อน แล้วกด ✏️ แก้ไขข้อนั้นเพื่ออัปโหลดรูป</li>
+              </ol>
+              {showAiPrompt && (
+                <textarea
+                  readOnly
+                  rows={12}
+                  value={AI_PROMPT}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white font-mono text-[11px] text-gray-700 outline-none"
+                />
+              )}
+            </div>
+
             <details className="text-xs bg-gray-50 border border-gray-200 rounded-2xl p-3">
               <summary className="font-extrabold text-gray-700 cursor-pointer">📖 รูปแบบ JSON ที่ใช้ได้</summary>
               <div className="mt-2 space-y-2 text-gray-600 leading-relaxed">
@@ -620,6 +942,13 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                   <code className="font-mono text-emerald-700">correct_answer</code> — ไม่บังคับ:{' '}
                   <code className="font-mono">solution_text</code>, <code className="font-mono">image_url</code>,{' '}
                   <code className="font-mono">order_num</code> (ถ้าไม่ใส่ จะเรียงต่อท้ายข้อเดิมให้อัตโนมัติ)
+                </p>
+                <p>
+                  ข้อแบบ <b>ตัวเลือกเลือกได้หลายข้อ</b>: ใส่{' '}
+                  <code className="font-mono text-emerald-700">{'"answer_type": "multi_choice"'}</code>,{' '}
+                  <code className="font-mono text-emerald-700">{'"choices": ["...", "..."]'}</code> และ{' '}
+                  <code className="font-mono text-emerald-700">correct_answer</code> เป็นเลขข้อที่ถูก เช่น{' '}
+                  <code className="font-mono">{'"1,3"'}</code> หรือ <code className="font-mono">[1,3]</code> (ติ๊กทั้งหมด = <code className="font-mono">{'"1,2,3,4"'}</code>)
                 </p>
                 <p>
                   สมการ LaTeX ต้องใช้ backslash <b>สองตัว</b> ใน JSON เช่น <code className="font-mono">\\times</code>,{' '}
@@ -711,13 +1040,14 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                           ข้อที่ {r.order_num}
                         </span>
                         <span className="text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                          คำตอบ: {r.correct_answer}
+                          {r.answer_type === 'multi_choice' ? `☑️ เฉลย: ${formatMultiAnswer(r.correct_answer)}` : `คำตอบ: ${r.correct_answer}`}
                         </span>
                         {r.image_url && <span className="text-[10px] text-sky-600 font-bold">🖼️ มีรูป</span>}
                       </div>
                       <div className="text-gray-800 font-semibold">
                         <RenderMathText text={r.question_text} />
                       </div>
+                      {r.answer_type === 'multi_choice' && <ChoiceList choices={r.choices} correct={normalizeMulti(r.correct_answer)} />}
                       {r.solution_text && (
                         <div className="text-xs text-amber-900 bg-amber-50/70 border border-amber-100 p-2 rounded-lg">
                           <RenderMathText text={r.solution_text} />
@@ -773,6 +1103,8 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
             )}
 
             <form onSubmit={handleAddProblem} className="space-y-4 text-xs">
+              <AnswerTypeTabs value={answerType} onChange={setAnswerType} />
+
               <div>
                 <label className="block font-bold text-gray-700 mb-1">
                   โจทย์คำถาม (ใช้ $ คร่อมสมการ LaTeX เช่น $\frac{1}{2}$) <span className="text-rose-500">*</span>
@@ -824,6 +1156,10 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                 )}
               </div>
 
+              {answerType === 'multi_choice' && (
+                <ChoiceEditor choices={choices} setChoices={setChoices} correct={correctSet} setCorrect={setCorrectSet} />
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">ลำดับที่ (Order)</label>
@@ -834,19 +1170,21 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                     className="w-full px-4 py-2.5 rounded-xl border border-gray-200 font-semibold focus:ring-2 focus:ring-purple-500 outline-none"
                   />
                 </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">
-                    คำตอบที่ถูกต้อง (Correct Answer) <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="เช่น 3/4 หรือ x=5"
-                    value={correctAnswer}
-                    onChange={(e) => setCorrectAnswer(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-gray-200 font-semibold focus:ring-2 focus:ring-purple-500 outline-none"
-                  />
-                </div>
+                {answerType === 'text' && (
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">
+                      คำตอบที่ถูกต้อง (Correct Answer) <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="เช่น 3/4 หรือ x=5"
+                      value={correctAnswer}
+                      onChange={(e) => setCorrectAnswer(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-xl border border-gray-200 font-semibold focus:ring-2 focus:ring-purple-500 outline-none"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>
@@ -919,6 +1257,8 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                       </button>
                     </div>
 
+                    <AnswerTypeTabs value={editAnswerType} onChange={setEditAnswerType} />
+
                     <div>
                       <label className="block font-bold text-gray-700 mb-1">
                         โจทย์คำถาม (รองรับ LaTeX ด้วยเครื่องหมาย $)
@@ -961,6 +1301,10 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                       )}
                     </div>
 
+                    {editAnswerType === 'multi_choice' && (
+                      <ChoiceEditor choices={editChoices} setChoices={setEditChoices} correct={editCorrectSet} setCorrect={setEditCorrectSet} />
+                    )}
+
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div>
                         <label className="block font-bold text-gray-700 mb-1">ลำดับข้อ (Order)</label>
@@ -971,16 +1315,18 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                           className="w-full px-3 py-2 rounded-xl border border-gray-300 font-semibold focus:ring-2 focus:ring-amber-400 outline-none"
                         />
                       </div>
-                      <div>
-                        <label className="block font-bold text-gray-700 mb-1">คำตอบที่ถูกต้อง</label>
-                        <input
-                          type="text"
-                          required
-                          value={editCorrectAnswer}
-                          onChange={(e) => setEditCorrectAnswer(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl border border-gray-300 font-semibold focus:ring-2 focus:ring-amber-400 outline-none"
-                        />
-                      </div>
+                      {editAnswerType === 'text' && (
+                        <div>
+                          <label className="block font-bold text-gray-700 mb-1">คำตอบที่ถูกต้อง</label>
+                          <input
+                            type="text"
+                            required
+                            value={editCorrectAnswer}
+                            onChange={(e) => setEditCorrectAnswer(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-gray-300 font-semibold focus:ring-2 focus:ring-amber-400 outline-none"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -1028,8 +1374,13 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                           ข้อที่ {prob.order_num}
                         </span>
                         <span className="text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
-                          คำตอบ: {prob.correct_answer}
+                          {isMultiChoice(prob) ? `เฉลย: ${formatMultiAnswer(prob.correct_answer)}` : `คำตอบ: ${prob.correct_answer}`}
                         </span>
+                        {isMultiChoice(prob) && (
+                          <span className="text-xs text-purple-700 font-bold bg-purple-50 border border-purple-200 px-2.5 py-0.5 rounded-md">
+                            ☑️ ตัวเลือก (เลือกได้หลายข้อ)
+                          </span>
+                        )}
                       </div>
 
                       <div className="text-gray-800 font-semibold pt-1">
@@ -1041,6 +1392,10 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                         <div className="mt-2">
                           <img src={prob.image_url} alt="Question" className="max-h-40 rounded-xl border border-purple-100 object-contain bg-white p-1" />
                         </div>
+                      )}
+
+                      {isMultiChoice(prob) && (
+                        <ChoiceList choices={parseChoices(prob.choices)} correct={normalizeMulti(prob.correct_answer)} />
                       )}
 
                       {prob.solution_text && (

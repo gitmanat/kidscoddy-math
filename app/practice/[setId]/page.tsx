@@ -7,6 +7,7 @@ import confetti from 'canvas-confetti'
 import 'katex/dist/katex.min.css'
 import { InlineMath } from 'react-katex'
 import { checkAnswer, answerToTex } from '@/lib/answerMath'
+import { isMultiChoice, parseChoices, normalizeMulti, toMultiString, checkMultiAnswer, circled } from '@/lib/multiChoice'
 import SosChatDrawer, { type SosChatDrawerHandle } from '@/components/SosChatDrawer'
 import { useClassroomPresence, getTeacherStatus } from '@/lib/chat'
 import { useActivityReporter } from '@/lib/activity'
@@ -244,7 +245,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     if (!studentAns) return
 
     // ตรวจด้วยตัวตรวจคำตอบคณิตศาสตร์ (เศษส่วน/จำนวนคละ/สมการ/รากที่สอง/ยกกำลัง) — ดู lib/answerMath.ts
-    const { correct: isCorrect, hint } = checkAnswer(studentAns, String(currentProb.correct_answer ?? ''))
+    // ข้อแบบตัวเลือก (เลือกได้หลายข้อ): ต้องเลือกตรงกับเฉลยครบพอดี / ข้อแบบเดิม: ตรวจด้วย mathjs
+    const { correct: isCorrect, hint } = isMultiChoice(currentProb)
+      ? checkMultiAnswer(studentAns, String(currentProb.correct_answer ?? ''))
+      : checkAnswer(studentAns, String(currentProb.correct_answer ?? ''))
 
     // เช็กว่าข้อนี้เคยตอบถูกไปหรือยัง (ถ้าเคยถูกแล้ว จะไม่บวก XP ซ้ำ)
     const prevResult = results[currentProb.id]
@@ -464,6 +468,14 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     setUserAnswers((prev) => ({ ...prev, [currentProb.id]: value }))
   }
 
+  // ☑️ ติ๊กเลือก/ยกเลิกตัวเลือก (เก็บเป็น "1,3" ในรูปแบบเดียวกับคำตอบปกติ)
+  const toggleChoice = (n: number) => {
+    if (!currentProb || advancing) return
+    const cur = normalizeMulti(userAnswers[currentProb.id] || '')
+    const next = cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]
+    setAnswer(toMultiString(next))
+  }
+
   const placeCaret = (pos: number) => {
     requestAnimationFrame(() => {
       const input = inputRef.current
@@ -511,7 +523,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   // ค่าที่ใช้แสดงผลของข้อปัจจุบัน
   const currentAnswer = currentProb ? userAnswers[currentProb.id] || '' : ''
   const currentResult = currentProb ? results[currentProb.id] : undefined
-  const answerTex = answerToTex(currentAnswer) // '' = ยังไม่พิมพ์, null = แปลงไม่ได้ (โชว์ข้อความดิบ)
+  const isMulti = isMultiChoice(currentProb)
+  const currentChoices = isMulti ? parseChoices(currentProb?.choices) : []
+  const selectedChoices = isMulti ? normalizeMulti(currentAnswer) : []
+  const answerTex = isMulti ? '' : answerToTex(currentAnswer) // '' = ยังไม่พิมพ์, null = แปลงไม่ได้ (โชว์ข้อความดิบ)
   const allCorrect = problems.length > 0 && problems.every((p) => results[p.id]?.isCorrect)
   const inputTone = currentResult?.checked
     ? currentResult.isCorrect
@@ -637,7 +652,9 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
             {/* ฟอร์มกรอกคำตอบ + พรีวิวสมการสด */}
             <div className="space-y-3">
               <div className="flex justify-between items-center">
-                <label className="block text-xs font-bold text-gray-500">คำตอบของคุณ:</label>
+                <label className="block text-xs font-bold text-gray-500">
+                  {isMulti ? '☑️ เลือกคำตอบที่ถูกต้อง (เลือกได้มากกว่า 1 ข้อ)' : 'คำตอบของคุณ:'}
+                </label>
                 <button
                   type="button"
                   onClick={() => setIsSosModalOpen(true)}
@@ -647,6 +664,69 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 </button>
               </div>
 
+              {isMulti ? (
+                <div className="space-y-3">
+                  <div className="space-y-2.5">
+                    {currentChoices.map((choiceText: string, i: number) => {
+                      const n = i + 1
+                      const checked = selectedChoices.includes(n)
+                      const tone = checked
+                        ? currentResult?.checked
+                          ? currentResult.isCorrect
+                            ? 'border-emerald-400 bg-emerald-50 ring-2 ring-emerald-200'
+                            : 'border-rose-300 bg-rose-50 ring-2 ring-rose-100'
+                          : 'border-indigo-400 bg-indigo-50 ring-2 ring-indigo-200'
+                        : 'border-gray-200 bg-white hover:bg-indigo-50/50 hover:border-indigo-300'
+                      return (
+                        <button
+                          key={i}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          onClick={() => toggleChoice(n)}
+                          className={`w-full flex items-center gap-3 text-left px-4 py-3.5 rounded-2xl border-2 transition cursor-pointer active:scale-[0.99] ${tone}`}
+                        >
+                          <span
+                            className={`w-7 h-7 shrink-0 rounded-lg border-2 flex items-center justify-center text-sm font-black transition ${
+                              checked ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-gray-300 text-transparent'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                          <span className="text-xl font-black text-purple-700 shrink-0">{circled(n)}</span>
+                          <span className="flex-1 min-w-0 text-base font-bold text-gray-800 leading-relaxed">
+                            {choiceText.split('$').map((part: string, k: number) =>
+                              k % 2 === 1 ? <InlineMath key={k} math={part} /> : <span key={k}>{part}</span>
+                            )}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={handleCheckAnswer}
+                      disabled={advancing || selectedChoices.length === 0}
+                      className="flex-1 sm:flex-none px-8 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold rounded-2xl shadow-md transition cursor-pointer"
+                    >
+                      ส่งคำตอบ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnswer('')}
+                      disabled={selectedChoices.length === 0}
+                      className="px-4 py-3 bg-gray-100 hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed text-gray-600 text-xs font-extrabold rounded-2xl transition cursor-pointer"
+                    >
+                      🗑️ ล้างที่เลือก
+                    </button>
+                    <span className="text-xs font-bold text-indigo-700">
+                      {selectedChoices.length > 0 ? `เลือกแล้ว: ${selectedChoices.map(circled).join(' ')}` : 'แตะที่ตัวเลือกเพื่อเลือก / ยกเลิก'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+              <>
               <div className="flex gap-2">
                 <input
                   ref={inputRef}
@@ -689,6 +769,8 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                   />
                 )}
               </div>
+              </>
+              )}
             </div>
 
             {/* ผลการตรวจคำตอบ */}
@@ -751,7 +833,8 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
               </div>
             )}
 
-            {/* ⌨️ แป้นพิมพ์คณิตศาสตร์ (กดแล้วแทรกตรงตำแหน่งเคอร์เซอร์) */}
+            {/* ⌨️ แป้นพิมพ์คณิตศาสตร์ (กดแล้วแทรกตรงตำแหน่งเคอร์เซอร์) — ซ่อนในข้อแบบตัวเลือก */}
+            {!isMulti && (
             <div className="bg-indigo-50/70 border border-indigo-100 p-3.5 rounded-2xl space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-indigo-900">⌨️ แป้นพิมพ์คณิตศาสตร์ (กดเพื่อพิมพ์):</span>
@@ -889,6 +972,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 จำนวนคละ: พิมพ์จำนวนเต็มก่อน (เช่น 3) แล้วกดปุ่มจำนวนคละ · กด Enter เพื่อส่งคำตอบ
               </p>
             </div>
+            )}
 
             {/* ปุ่มเปลี่ยนข้อซ้าย-ขวา & ปุ่มส่งงาน */}
             <div className="flex justify-between items-center pt-4 border-t border-gray-100">
