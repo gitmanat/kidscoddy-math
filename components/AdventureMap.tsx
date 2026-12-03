@@ -1,0 +1,408 @@
+'use client'
+
+/**
+ * AdventureMap.tsx — แผนที่ผจญภัยปราบอสูร (KidsCoddy)
+ *
+ *  - ด่านเรียงเป็นเส้นทางคดเคี้ยว แบ่งเป็นโซนธีมต่างกัน แต่ละโซนปิดท้ายด้วยบอส
+ *  - สถานะด่าน: ผ่านแล้ว (ทอง) · ด่านถัดไป (กะพริบ + ตัวละครของเด็กยืนอยู่) · เล่นได้ · ล็อก (ต้องถึงเลเวล)
+ *  - ชนะด่านแล้วกลับมาที่แผนที่ ตัวละครจะเดินจากด่านเดิมไปด่านใหม่ พร้อมเอฟเฟกต์ปลดล็อก
+ *  - แตะด่านเพื่อเปิดรายละเอียด (ให้หน้าหลักเป็นคนแสดง) — ไม่มีการเรียกฐานข้อมูลในไฟล์นี้
+ *
+ * ข้อมูลที่ใช้จาก stages (ตามที่หน้าเลือกด่านเดิมมีอยู่แล้ว): id, name, emoji, min_player_level, wins
+ * ถ้าฐานข้อมูลมีฟิลด์ is_boss จะใช้ฟิลด์นั้น ถ้าไม่มี ด่านสุดท้ายของแต่ละโซนจะเป็นบอสโดยอัตโนมัติ
+ */
+
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { AvatarDisplay } from '@/components/AvatarDisplay'
+
+type MapStage = {
+  id: string | number
+  name: string
+  emoji: string
+  min_player_level: number
+  wins?: number
+  is_boss?: boolean
+}
+
+type Props = {
+  stages: MapStage[]
+  level: number
+  student: any
+  onSelect: (stage: any) => void
+  /** ดาวรายด่าน จาก monster_stage_stars: { [stage_id]: { stars: 1..3 } } (ไม่ส่ง = ไม่แสดงดาว) */
+  stars?: Record<string, { stars: number }> | null
+  onSfx?: (name: 'whoosh' | 'combo' | 'tick') => void
+}
+
+type Theme = { name: string; icon: string; bg: string; deco: string[]; text: string }
+const THEMES: Theme[] = [
+  { name: 'ทุ่งเริ่มต้น', icon: '🌿', bg: 'linear-gradient(180deg,#dcfce7,#bbf7d0)', deco: ['🌳', '🌼', '🍄', '🦋'], text: '#166534' },
+  { name: 'ทะเลทรายร้อน', icon: '🏜️', bg: 'linear-gradient(180deg,#fef3c7,#fde68a)', deco: ['🌵', '🐪', '🏺', '☀️'], text: '#92400e' },
+  { name: 'ภูเขาน้ำแข็ง', icon: '❄️', bg: 'linear-gradient(180deg,#e0f2fe,#bae6fd)', deco: ['⛄', '🌲', '🧊', '❄️'], text: '#075985' },
+  { name: 'ภูเขาไฟเดือด', icon: '🌋', bg: 'linear-gradient(180deg,#fee2e2,#fdba74)', deco: ['🔥', '🪨', '🌋', '💨'], text: '#9a3412' },
+  { name: 'ปราสาทจอมมาร', icon: '🏰', bg: 'linear-gradient(180deg,#e9d5ff,#c4b5fd)', deco: ['🦇', '🕯️', '💀', '🌙'], text: '#581c87' },
+]
+const ROMAN = ['', '', 'II', 'III', 'IV', 'V', 'VI']
+
+const STEP = 112
+const ZONE_GAP = 64
+const FIRST_Y = 112
+const NODE = 62
+const BOSS = 84
+
+// จำว่าเด็กแต่ละคนเคยอยู่ด่านไหน เพื่อเล่นแอนิเมชันเดินไปด่านใหม่ตอนกลับมาที่แผนที่
+const lastFrontier: Record<string, string> = {}
+
+export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars }: Props) {
+  const total = stages.length
+  const zoneSize = total <= 5 ? Math.max(1, total) : total <= 9 ? 3 : 5
+
+  const info = useMemo(() => {
+    const cleared = stages.map((s) => (s.wins || 0) > 0)
+    const locked = stages.map((s) => level < s.min_player_level)
+    const frontier = stages.findIndex((_, i) => !cleared[i] && !locked[i])
+    let marker = frontier
+    if (marker < 0) {
+      // ผ่านครบเท่าที่เลเวลถึง หรือผ่านหมดทุกด่าน -> ยืนที่ด่านที่ผ่านล่าสุด
+      for (let i = stages.length - 1; i >= 0; i--) {
+        if (cleared[i]) {
+          marker = i
+          break
+        }
+      }
+      if (marker < 0) marker = 0
+    }
+    const clearedCount = cleared.filter(Boolean).length
+    return { cleared, locked, frontier, marker, clearedCount }
+  }, [stages, level])
+
+  const layout = useMemo(() => {
+    const pts: { x: number; y: number; zone: number; boss: boolean }[] = []
+    let y = FIRST_Y
+    stages.forEach((s, i) => {
+      const zone = Math.floor(i / zoneSize)
+      if (i > 0 && i % zoneSize === 0) y += ZONE_GAP
+      const boss = s.is_boss ?? (i % zoneSize === zoneSize - 1 && (zoneSize >= 3 || i === total - 1))
+      const x = boss ? 50 : 50 + 25 * Math.sin(i * 1.35 + 0.6)
+      pts.push({ x, y, zone, boss })
+      y += boss ? STEP + 12 : STEP
+    })
+    const zones: { zone: number; top: number; bottom: number; first: number; last: number }[] = []
+    pts.forEach((p, i) => {
+      const z = zones[p.zone]
+      if (!z) zones[p.zone] = { zone: p.zone, top: p.y - 90, bottom: p.y + 66, first: i, last: i }
+      else {
+        z.bottom = p.y + 66
+        z.last = i
+      }
+    })
+    const height = (pts.length ? pts[pts.length - 1].y : FIRST_Y) + 130
+    return { pts, zones, height }
+  }, [stages, zoneSize, total])
+
+  // ───── ตำแหน่งตัวละคร + แอนิเมชันเดินไปด่านใหม่ ─────
+  const userKey = String(student?.id ?? 'me')
+  const [markerIdx, setMarkerIdx] = useState(info.marker)
+  const [unlocked, setUnlocked] = useState<number | null>(null)
+  const [stamped, setStamped] = useState<number | null>(null)
+  const nodeRefs = useRef<(HTMLDivElement | null)[]>([])
+  const [offscreen, setOffscreen] = useState(false)
+
+  useEffect(() => {
+    if (!stages.length) return
+    const targetId = String(stages[info.marker]?.id)
+    const prevId = lastFrontier[userKey]
+    const prevIdx = prevId != null ? stages.findIndex((s) => String(s.id) === prevId) : -1
+    lastFrontier[userKey] = targetId
+    if (prevIdx >= 0 && prevIdx < info.marker) {
+      // เพิ่งชนะ -> เริ่มที่ด่านเดิม แล้วเดินไปด่านใหม่
+      setMarkerIdx(prevIdx)
+      setStamped(prevIdx)
+      const t1 = setTimeout(() => {
+        onSfx?.('whoosh')
+        setMarkerIdx(info.marker)
+      }, 800)
+      const t2 = setTimeout(() => {
+        setUnlocked(info.marker)
+        onSfx?.('combo')
+      }, 2000)
+      const t3 = setTimeout(() => {
+        setUnlocked(null)
+        setStamped(null)
+      }, 3600)
+      return () => {
+        clearTimeout(t1)
+        clearTimeout(t2)
+        clearTimeout(t3)
+      }
+    }
+    setMarkerIdx(info.marker)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [info.marker, stages.length])
+
+  // เลื่อนหน้าจอไปหาด่านปัจจุบันเมื่อมันอยู่ไกลจากจอ
+  useEffect(() => {
+    const el = nodeRefs.current[info.marker]
+    if (!el) return
+    const t = setTimeout(() => {
+      const r = el.getBoundingClientRect()
+      if (r.top > window.innerHeight * 0.85 || r.bottom < 0) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 450)
+    return () => clearTimeout(t)
+  }, [info.marker, stages.length])
+
+  // แสดงปุ่ม "ไปด่านของฉัน" เมื่อด่านปัจจุบันอยู่นอกจอ
+  useEffect(() => {
+    const el = nodeRefs.current[info.marker]
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(([e]) => setOffscreen(!e.isIntersecting), { threshold: 0.4 })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [info.marker, stages.length])
+
+  if (!stages.length) return null
+
+  const { pts, zones, height } = layout
+  const cur = stages[info.marker]
+  const curZone = pts[info.marker]?.zone ?? 0
+  const pct = Math.round((info.clearedCount / total) * 100)
+  const starOf = (id: string | number) => stars?.[String(id)]?.stars
+  const starsHave = stages.reduce((sum, s) => sum + (starOf(s.id) || 0), 0)
+
+  // เส้นทาง: ทั้งหมด (ประเทียบเส้นประ) + ส่วนที่เดินผ่านแล้ว (ทอง)
+  const seg = (a: number, b: number) => {
+    const A = pts[a]
+    const B = pts[b]
+    const my = (B.y - A.y) * 0.55
+    return `C ${A.x} ${A.y + my} ${B.x} ${B.y - my} ${B.x} ${B.y}`
+  }
+  let allD = ''
+  let doneD = ''
+  for (let i = 0; i < pts.length; i++) {
+    if (i === 0) {
+      allD += `M ${pts[0].x} ${pts[0].y} `
+      doneD += `M ${pts[0].x} ${pts[0].y} `
+    } else {
+      allD += seg(i - 1, i) + ' '
+      if (i <= info.marker) doneD += seg(i - 1, i) + ' '
+    }
+  }
+  const marchD = info.frontier > 0 ? `M ${pts[info.frontier - 1].x} ${pts[info.frontier - 1].y} ${seg(info.frontier - 1, info.frontier)}` : ''
+
+  const themeOf = (z: number) => THEMES[z % THEMES.length]
+  const zoneName = (z: number) => {
+    const th = themeOf(z)
+    const n = Math.floor(z / THEMES.length) + 1
+    return n > 1 ? `${th.name} ${ROMAN[n] || n}` : th.name
+  }
+
+  return (
+    <div className="space-y-3">
+      <style>{`
+        @keyframes am-pulse{0%,100%{box-shadow:0 0 0 0 rgba(217,70,239,.55)}50%{box-shadow:0 0 0 14px rgba(217,70,239,0)}}
+        @keyframes am-bounce{0%,100%{transform:translate(-50%,0)}50%{transform:translate(-50%,-8px)}}
+        @keyframes am-march{to{stroke-dashoffset:-24}}
+        @keyframes am-pop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.25);opacity:1}100%{transform:scale(1)}}
+        @keyframes am-spark{0%{transform:translate(0,0) scale(.4);opacity:1}100%{transform:translate(var(--sx),var(--sy)) scale(1.1);opacity:0}}
+        @keyframes am-sway{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-4px) rotate(3deg)}}
+        @keyframes am-glow{0%,100%{filter:drop-shadow(0 0 4px rgba(244,63,94,.5))}50%{filter:drop-shadow(0 0 14px rgba(244,63,94,.95))}}
+        @media (prefers-reduced-motion: reduce){.am-anim{animation:none!important}}
+      `}</style>
+
+      {/* สรุปความคืบหน้า */}
+      <div className="bg-white/95 rounded-3xl border-2 border-purple-200 p-4 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm font-black text-gray-800">
+            🗺️ แผนที่ผจญภัย • พิชิตแล้ว {info.clearedCount}/{total} ด่าน
+          </p>
+          <span className="text-xs font-black text-purple-700">{stars ? `⭐ ${starsHave}/${total * 3}` : `${pct}%`}</span>
+        </div>
+        <div className="h-3 rounded-full bg-purple-100 overflow-hidden">
+          <div className="h-full bg-gradient-to-r from-purple-500 via-fuchsia-500 to-amber-400 transition-all duration-700" style={{ width: `${pct}%` }} />
+        </div>
+        <p className="text-[11px] font-bold text-gray-500">
+          {info.frontier >= 0
+            ? `📍 ด่านถัดไป: ${cur.emoji} ${cur.name} • ${themeOf(curZone).icon} ${zoneName(curZone)}`
+            : info.clearedCount >= total
+              ? '🌟 พิชิตครบทุกด่านแล้ว! สุดยอดนักล่าอสูร'
+              : '🔒 ด่านต่อไปต้องเลเวลสูงขึ้น เล่นด่านเดิมเพื่อสะสม XP ได้เลย'}
+        </p>
+      </div>
+
+      {/* ตัวแผนที่ */}
+      <div className="relative rounded-[2rem] overflow-hidden border-2 border-white shadow-lg bg-emerald-50" style={{ height }}>
+        {/* พื้นหลังแต่ละโซน */}
+        {zones.map((z) => {
+          const th = themeOf(z.zone)
+          const doneZone = Array.from({ length: z.last - z.first + 1 }, (_, k) => z.first + k).every((i) => info.cleared[i])
+          const lockedZone = Array.from({ length: z.last - z.first + 1 }, (_, k) => z.first + k).every((i) => info.locked[i])
+          const zCleared = Array.from({ length: z.last - z.first + 1 }, (_, k) => z.first + k).filter((i) => info.cleared[i]).length
+          const decoCount = Math.max(3, Math.floor((z.bottom - z.top) / 86))
+          return (
+            <div key={z.zone} className="absolute left-0 right-0" style={{ top: z.top, height: z.bottom - z.top, background: th.bg }}>
+              {Array.from({ length: decoCount }).map((_, k) => {
+                const left = k % 2 === 0 ? 4 + ((k * 7) % 9) : 86 - ((k * 5) % 8)
+                const top = 40 + k * ((z.bottom - z.top - 70) / decoCount) + ((k * 13) % 17)
+                return (
+                  <span
+                    key={k}
+                    aria-hidden="true"
+                    className="absolute pointer-events-none am-anim"
+                    style={{ left: `${left}%`, top, fontSize: 22 + ((k * 5) % 12), opacity: lockedZone ? 0.35 : 0.8, animation: `am-sway ${3 + (k % 3)}s ease-in-out ${(k % 4) * 0.4}s infinite` }}
+                  >
+                    {th.deco[k % th.deco.length]}
+                  </span>
+                )
+              })}
+              <div className="absolute left-1/2 -translate-x-1/2 top-2 px-3 py-1 rounded-full bg-white/85 shadow text-[11px] font-black whitespace-nowrap" style={{ color: th.text }}>
+                {th.icon} โซน {z.zone + 1} • {zoneName(z.zone)} {doneZone ? '✅' : lockedZone ? '🔒' : `(${zCleared}/${z.last - z.first + 1})`}
+              </div>
+              {lockedZone && <div className="absolute inset-0 bg-slate-900/20 pointer-events-none" />}
+            </div>
+          )
+        })}
+
+        {/* ป้ายเริ่มต้น */}
+        <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow" style={{ top: pts[0].y - 64 }}>
+          🚩 จุดเริ่มต้น
+        </div>
+
+        {/* เส้นทาง */}
+        <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 100 ${height}`} preserveAspectRatio="none" aria-hidden="true">
+          <path d={allD} fill="none" stroke="rgba(0,0,0,.18)" strokeWidth={12} strokeLinecap="round" vectorEffect="non-scaling-stroke" transform="translate(0.4 3)" />
+          <path d={allD} fill="none" stroke="rgba(255,255,255,.9)" strokeWidth={9} strokeLinecap="round" strokeDasharray="1 14" vectorEffect="non-scaling-stroke" />
+          {doneD && <path d={doneD} fill="none" stroke="#f59e0b" strokeWidth={8} strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
+          {marchD && <path d={marchD} className="am-anim" fill="none" stroke="#d946ef" strokeWidth={5} strokeLinecap="round" strokeDasharray="8 16" vectorEffect="non-scaling-stroke" style={{ animation: 'am-march .9s linear infinite' }} />}
+        </svg>
+
+        {/* ด่านต่างๆ */}
+        {stages.map((s, i) => {
+          const p = pts[i]
+          const isCleared = info.cleared[i]
+          const isLocked = info.locked[i]
+          const isCurrent = i === info.frontier
+          const size = p.boss ? BOSS : NODE
+          const tone = isCleared
+            ? 'bg-gradient-to-br from-amber-200 to-yellow-400 border-amber-500'
+            : isLocked
+              ? 'bg-gray-200 border-gray-300'
+              : isCurrent
+                ? 'bg-white border-fuchsia-500'
+                : 'bg-white border-purple-400'
+          return (
+            <div
+              key={s.id}
+              ref={(el) => {
+                nodeRefs.current[i] = el
+              }}
+              className="absolute"
+              style={{ left: `${p.x}%`, top: p.y, transform: 'translate(-50%,-50%)', width: 120, zIndex: 5 }}
+            >
+              <div className="flex flex-col items-center">
+                <button
+                  type="button"
+                  aria-label={`${s.name}${isLocked ? ` (ต้องถึงเลเวล ${s.min_player_level})` : isCleared ? ' (ผ่านแล้ว)' : ''}`}
+                  onClick={() => {
+                    onSfx?.('tick')
+                    onSelect(s)
+                  }}
+                  className={`relative rounded-full border-4 flex items-center justify-center shadow-lg active:scale-90 transition-transform cursor-pointer ${tone} ${isCurrent ? 'am-anim' : ''}`}
+                  style={{
+                    width: size,
+                    height: size,
+                    animation: isCurrent ? 'am-pulse 1.4s ease-out infinite' : unlocked === i ? 'am-pop .7s ease-out' : p.boss && !isLocked ? 'am-glow 1.8s ease-in-out infinite' : undefined,
+                    borderColor: p.boss && !isCleared && !isLocked ? '#e11d48' : undefined,
+                  }}
+                >
+                  <span className={isLocked ? 'grayscale opacity-50' : ''} style={{ fontSize: size * 0.52, lineHeight: 1 }}>
+                    {s.emoji}
+                  </span>
+                  <span className="absolute -top-1.5 -left-1.5 w-6 h-6 rounded-full bg-white border-2 border-purple-300 text-[11px] font-black text-purple-700 flex items-center justify-center shadow">
+                    {i + 1}
+                  </span>
+                  {p.boss && <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-2xl leading-none drop-shadow">👑</span>}
+                  {isCleared && (
+                    <span
+                      className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-emerald-500 border-2 border-white text-white text-xs font-black flex items-center justify-center shadow"
+                      style={stamped === i ? { animation: 'am-pop .6s ease-out' } : undefined}
+                    >
+                      ✓
+                    </span>
+                  )}
+                  {isLocked && <span className="absolute inset-0 flex items-center justify-center text-2xl drop-shadow">🔒</span>}
+                  {unlocked === i &&
+                    [0, 1, 2, 3, 4, 5].map((k) => (
+                      <span
+                        key={k}
+                        aria-hidden="true"
+                        className="absolute left-1/2 top-1/2 text-lg pointer-events-none"
+                        style={{ ['--sx' as any]: `${Math.cos((k / 6) * Math.PI * 2) * 60}px`, ['--sy' as any]: `${Math.sin((k / 6) * Math.PI * 2) * 60}px`, animation: 'am-spark 1.1s ease-out forwards' }}
+                      >
+                        ✨
+                      </span>
+                    ))}
+                </button>
+                <p
+                  className={`mt-1.5 px-2 py-0.5 rounded-full text-[10px] font-black max-w-[120px] truncate shadow-sm ${
+                    isCurrent ? 'bg-fuchsia-600 text-white' : isLocked ? 'bg-white/70 text-gray-500' : 'bg-white/90 text-gray-800'
+                  }`}
+                >
+                  {isLocked ? `🔒 Lv.${s.min_player_level}` : isCurrent ? '👉 ลุยเลย!' : s.name}
+                </p>
+                {p.boss && !isLocked && <span className="mt-0.5 px-2 rounded-full bg-rose-600 text-white text-[9px] font-black">BOSS</span>}
+                {isCleared && starOf(s.id) != null && (
+                  <div className="mt-0.5 flex gap-0.5 text-[11px] leading-none" style={stamped === i ? { animation: 'am-pop .7s ease-out' } : undefined}>
+                    {[1, 2, 3].map((n) => (
+                      <span key={n} className={n <= (starOf(s.id) || 0) ? '' : 'grayscale opacity-30'}>
+                        ⭐
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {isCleared && (s.wins || 0) > 1 && <span className="mt-0.5 text-[9px] font-black text-amber-700">ชนะ ×{s.wins}</span>}
+              </div>
+            </div>
+          )
+        })}
+
+        {/* ตัวละครของเด็ก ยืนบนด่านปัจจุบัน และเดินไปด่านใหม่ */}
+        {student && pts[markerIdx] && (
+          <div
+            className="absolute pointer-events-none"
+            style={{
+              left: `${pts[markerIdx].x}%`,
+              top: pts[markerIdx].y - (pts[markerIdx].boss ? BOSS : NODE) / 2 - 30,
+              transition: 'left 1.1s ease-in-out, top 1.1s ease-in-out',
+              zIndex: 8,
+            }}
+          >
+            <div className="am-anim flex flex-col items-center" style={{ animation: 'am-bounce 1.1s ease-in-out infinite', transform: 'translate(-50%,0)' }}>
+              <div className="rounded-full bg-white border-2 border-fuchsia-500 shadow-lg p-0.5">
+                <AvatarDisplay user={student} size="xs" />
+              </div>
+              <span className="w-0 h-0 border-x-[6px] border-x-transparent border-t-[8px] border-t-fuchsia-500" />
+            </div>
+          </div>
+        )}
+
+        {/* ปลายทาง */}
+        <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-purple-700 text-white text-[11px] font-black shadow" style={{ bottom: 40 }}>
+          {info.clearedCount >= total ? '🏆 พิชิตครบแล้ว!' : '🏁 ปลายทางยังรออยู่...'}
+        </div>
+      </div>
+
+      {/* ปุ่มลอย: กลับไปด่านของฉัน */}
+      {offscreen && (
+        <div className="sticky bottom-4 flex justify-end pointer-events-none z-20">
+          <button
+            type="button"
+            onClick={() => nodeRefs.current[info.marker]?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+            className="pointer-events-auto px-4 py-2.5 rounded-full bg-fuchsia-600 text-white text-xs font-black shadow-xl active:scale-95 cursor-pointer"
+          >
+            📍 ไปด่านของฉัน
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

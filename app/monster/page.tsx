@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
+import AdventureMap from '@/components/AdventureMap'
 import { PolyAnswerBox, polyStep, Caret, typeDigit, deleteDigit, stripLeadingZeros, InputDirToggle, createMusic, preloadSamples, type Music, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
@@ -22,6 +23,8 @@ const gameTitle = (st: GameStats | null | undefined, totalStages: number) => {
   if (wins >= 1) return '🗡️ นักล่ามือใหม่'
   return '🌱 ผู้ท้าชิง'
 }
+// ดาวรายด่าน: ชนะ = 1 · ผิดไม่เกิน 1 ข้อ = 2 · ไม่พลาดเลย = 3 (ต้องตรงกับ monster_stage_stars ในฐานข้อมูล)
+const starsFor = (wrong: number) => (wrong <= 0 ? 3 : wrong <= 1 ? 2 : 1)
 const fmtMs = (ms: number | null | undefined) => (ms == null ? '-' : `${(ms / 1000).toFixed(1)} วิ`)
 
 const BOARD_TABS: { kind: 'power' | 'week' | 'combo'; label: string; unit: string; hint: string }[] = [
@@ -103,6 +106,9 @@ export default function MonsterPage() {
   const [raceKey, setRaceKey] = useState(0)
 
   const [tab, setTab] = useState<'play' | 'rank'>('play')
+  const [playLayout, setPlayLayout] = useState<'map' | 'list'>('map')
+  const [selectedStage, setSelectedStage] = useState<any>(null)
+  const [stageStars, setStageStars] = useState<Record<string, any> | null>(null)
   const [boardKind, setBoardKind] = useState<'power' | 'week' | 'combo'>('power')
   const [board, setBoard] = useState<any>(null)
   const [boardLoading, setBoardLoading] = useState(false)
@@ -144,6 +150,7 @@ export default function MonsterPage() {
       setListData(data)
       prevLevelRef.current = data.user?.level || 1
       loadSocial(userId)
+      loadStars(userId)
     } catch (err: any) {
       console.error(err)
       setError('โหลดด่านไม่สำเร็จ (ผู้ดูแลต้องรัน monster_game_v2.sql ก่อน)')
@@ -163,6 +170,14 @@ export default function MonsterPage() {
     } catch (err) {
       console.error('social load error', err)
     }
+  }
+
+  // ดาวรายด่าน (ถ้ายังไม่ได้รัน monster_stage_stars.sql ก็แค่ไม่แสดงดาว ไม่กระทบส่วนอื่น)
+  const loadStars = async (userId: string) => {
+    try {
+      const { data, error: e } = await supabase.rpc('monster_stage_stars', { p_user_id: userId })
+      if (!e && data) setStageStars(data)
+    } catch {}
   }
 
   const loadBoard = async (kind: 'power' | 'week' | 'combo', userId?: string) => {
@@ -489,9 +504,14 @@ export default function MonsterPage() {
     try {
       setMusic(localStorage.getItem('kc_monster_music') !== '0')
       setRtl(localStorage.getItem('kc_monster_rtl') === '1')
+      setPlayLayout(localStorage.getItem('kc_monster_layout') === 'list' ? 'list' : 'map')
     } catch {}
     return () => musicRef.current?.stop(0.1)
   }, [])
+
+  useEffect(() => {
+    if (view !== 'stages') setSelectedStage(null)
+  }, [view])
 
   // นับถอยหลัง 3-2-1 วินาทีสุดท้ายให้ลุ้น
   useEffect(() => {
@@ -544,6 +564,108 @@ export default function MonsterPage() {
   if (view === 'stages') {
     const daily = listData?.daily
     const capPct = daily && daily.coin_cap > 0 ? Math.min(100, Math.round((daily.coins_today / daily.coin_cap) * 100)) : 100
+
+    const renderStageCard = (st: any) => {
+                  const locked = (listData?.user?.level || 1) < st.min_player_level
+                  const stTop = tops[String(st.id)] || { total: 0, top: [] }
+                  return (
+                    <div key={st.id} className={`rounded-3xl border-2 p-4 flex flex-col justify-between space-y-3 ${locked ? 'bg-gray-100 border-gray-200' : 'bg-white/95 border-purple-200'}`}>
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-3">
+                          <div className={`text-5xl ${locked ? 'grayscale opacity-60' : ''}`}>{st.emoji}</div>
+                          <div className="min-w-0">
+                            <p className="font-black text-gray-800 truncate">{st.name}</p>
+                            <p className="text-[11px] font-bold text-gray-500">{st.description}</p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[11px] font-extrabold">
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">❤️ {st.lives} ชีวิต</span>
+                          <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700">⏱️ {st.seconds} วิ/ข้อ</span>
+                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">👹 HP {st.hp}</span>
+                        </div>
+                        <div className="text-xs font-black text-amber-700">
+                          ชนะได้ +{st.reward_coins} <CoinIcon className="w-3.5 h-3.5 inline-block align-text-bottom" /> +{st.reward_xp} ✨
+                        </div>
+
+                        {stageStars && (
+                          <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3 py-2 space-y-0.5">
+                            <p className="text-xs font-black text-amber-800">
+                              ดาวของคุณ:{' '}
+                              {stageStars[String(st.id)]
+                                ? [1, 2, 3].map((n) => (
+                                    <span key={n} className={n <= stageStars[String(st.id)].stars ? '' : 'grayscale opacity-30'}>
+                                      ⭐
+                                    </span>
+                                  ))
+                                : 'ยังไม่มีดาว — ชนะเพื่อรับดาวแรก!'}
+                              {stageStars[String(st.id)]?.best_score != null && <span className="ml-1 text-[10px] text-amber-700">• คะแนนดีสุด {stageStars[String(st.id)].best_score}</span>}
+                            </p>
+                            <p className="text-[10px] font-bold text-gray-500">⭐ ชนะ • ⭐⭐ ผิดไม่เกิน 1 ข้อ • ⭐⭐⭐ ไม่พลาดเลย</p>
+                          </div>
+                        )}
+
+                        {/* กระดานผู้พิชิตประจำด่าน (เรียงตามคะแนนสูงสุด/เต็ม + เวลาเร็วสุด พร้อมเหรียญ 1-3) */}
+                        <div className="rounded-2xl bg-indigo-50/80 border border-indigo-100 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-black text-indigo-900">
+                              🏆 ผู้พิชิตด่านนี้ ({stTop.total || 0} คน)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openStageBoard(st)}
+                              className="text-[10px] font-black text-purple-600 hover:underline cursor-pointer"
+                            >
+                              ดูอันดับทั้งหมด →
+                            </button>
+                          </div>
+                          {stTop.top && stTop.top.length > 0 ? (
+                            <div className="flex items-center gap-2 overflow-x-auto py-0.5">
+                              {stTop.top.slice(0, 5).map((entry: any, i: number) => {
+                                const pts = entry.score ?? entry.value ?? 0
+                                return (
+                                  <div key={entry.user?.id || i} className="flex flex-col items-center shrink-0 w-14">
+                                    <ZoomAvatar
+                                      user={entry.user}
+                                      size="xs"
+                                      medal={i < 3 ? MEDALS[i] : undefined}
+                                      caption={`อันดับ ${i + 1} • ${pts} แต้ม${entry.best_ms != null ? ` (${fmtMs(entry.best_ms)})` : ''}`}
+                                    />
+                                    <span className="text-[9px] font-black text-gray-700 truncate max-w-full mt-1">
+                                      {entry.user?.display_name}
+                                    </span>
+                                    <span className="text-[9px] font-extrabold text-amber-600 leading-tight">
+                                      {pts} แต้ม
+                                    </span>
+                                    {entry.best_ms != null && (
+                                      <span className="text-[8px] font-bold text-gray-400 leading-tight">
+                                        {fmtMs(entry.best_ms)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-[10px] font-bold text-gray-400">ยังไม่มีผู้พิชิต เป็นคนแรกเลย!</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={locked || busy}
+                        onClick={() => {
+                          setSelectedStage(null)
+                          startStage(st)
+                        }}
+                        className="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 disabled:from-gray-300 disabled:to-gray-300 disabled:cursor-not-allowed text-white font-black text-sm shadow-md transition cursor-pointer"
+                      >
+                        {locked ? `🔒 ต้องถึง Lv.${st.min_player_level}` : st.wins > 0 ? `⚔️ สู้อีกครั้ง (ชนะแล้ว ${st.wins} ครั้ง)` : '⚔️ เข้าสู้!'}
+                      </button>
+                    </div>
+                  )
+    }
+
     return (
       <div className="min-h-screen bg-gradient-to-br from-indigo-100 via-purple-100 to-pink-100 pb-10">
         {styles}
@@ -736,91 +858,69 @@ export default function MonsterPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {(listData?.stages || []).map((st: any) => {
-                  const locked = (listData?.user?.level || 1) < st.min_player_level
-                  const stTop = tops[String(st.id)] || { total: 0, top: [] }
-                  return (
-                    <div key={st.id} className={`rounded-3xl border-2 p-4 flex flex-col justify-between space-y-3 ${locked ? 'bg-gray-100 border-gray-200' : 'bg-white/95 border-purple-200'}`}>
-                      <div className="space-y-3">
-                        <div className="flex items-center gap-3">
-                          <div className={`text-5xl ${locked ? 'grayscale opacity-60' : ''}`}>{st.emoji}</div>
-                          <div className="min-w-0">
-                            <p className="font-black text-gray-800 truncate">{st.name}</p>
-                            <p className="text-[11px] font-bold text-gray-500">{st.description}</p>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 text-[11px] font-extrabold">
-                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">❤️ {st.lives} ชีวิต</span>
-                          <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700">⏱️ {st.seconds} วิ/ข้อ</span>
-                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">👹 HP {st.hp}</span>
-                        </div>
-                        <div className="text-xs font-black text-amber-700">
-                          ชนะได้ +{st.reward_coins} <CoinIcon className="w-3.5 h-3.5 inline-block align-text-bottom" /> +{st.reward_xp} ✨
-                        </div>
-
-                        {/* กระดานผู้พิชิตประจำด่าน (เรียงตามคะแนนสูงสุด/เต็ม + เวลาเร็วสุด พร้อมเหรียญ 1-3) */}
-                        <div className="rounded-2xl bg-indigo-50/80 border border-indigo-100 p-2.5 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-black text-indigo-900">
-                              🏆 ผู้พิชิตด่านนี้ ({stTop.total || 0} คน)
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => openStageBoard(st)}
-                              className="text-[10px] font-black text-purple-600 hover:underline cursor-pointer"
-                            >
-                              ดูอันดับทั้งหมด →
-                            </button>
-                          </div>
-                          {stTop.top && stTop.top.length > 0 ? (
-                            <div className="flex items-center gap-2 overflow-x-auto py-0.5">
-                              {stTop.top.slice(0, 5).map((entry: any, i: number) => {
-                                const pts = entry.score ?? entry.value ?? 0
-                                return (
-                                  <div key={entry.user?.id || i} className="flex flex-col items-center shrink-0 w-14">
-                                    <ZoomAvatar
-                                      user={entry.user}
-                                      size="xs"
-                                      medal={i < 3 ? MEDALS[i] : undefined}
-                                      caption={`อันดับ ${i + 1} • ${pts} แต้ม${entry.best_ms != null ? ` (${fmtMs(entry.best_ms)})` : ''}`}
-                                    />
-                                    <span className="text-[9px] font-black text-gray-700 truncate max-w-full mt-1">
-                                      {entry.user?.display_name}
-                                    </span>
-                                    <span className="text-[9px] font-extrabold text-amber-600 leading-tight">
-                                      {pts} แต้ม
-                                    </span>
-                                    {entry.best_ms != null && (
-                                      <span className="text-[8px] font-bold text-gray-400 leading-tight">
-                                        {fmtMs(entry.best_ms)}
-                                      </span>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          ) : (
-                            <p className="text-[10px] font-bold text-gray-400">ยังไม่มีผู้พิชิต เป็นคนแรกเลย!</p>
-                          )}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={locked || busy}
-                        onClick={() => startStage(st)}
-                        className="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 disabled:from-gray-300 disabled:to-gray-300 disabled:cursor-not-allowed text-white font-black text-sm shadow-md transition cursor-pointer"
-                      >
-                        {locked ? `🔒 ต้องถึง Lv.${st.min_player_level}` : st.wins > 0 ? `⚔️ สู้อีกครั้ง (ชนะแล้ว ${st.wins} ครั้ง)` : '⚔️ เข้าสู้!'}
-                      </button>
-                    </div>
-                  )
-                })}
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-black text-gray-500">{playLayout === 'map' ? 'แตะด่านบนแผนที่เพื่อดูรายละเอียด' : 'รายการด่านทั้งหมด'}</p>
+                <div className="inline-flex rounded-full bg-white/90 border-2 border-purple-200 p-0.5">
+                  {(
+                    [
+                      ['map', '🗺️ แผนที่'],
+                      ['list', '📋 รายการ'],
+                    ] as ['map' | 'list', string][]
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => {
+                        setPlayLayout(k)
+                        try {
+                          localStorage.setItem('kc_monster_layout', k)
+                        } catch {}
+                      }}
+                      className={`px-3 py-1 rounded-full text-[11px] font-black cursor-pointer ${playLayout === k ? 'bg-purple-600 text-white' : 'text-gray-600'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {playLayout === 'map' ? (
+                <AdventureMap
+                  stages={listData?.stages || []}
+                  level={listData?.user?.level || 1}
+                  student={student}
+                  onSelect={(st) => setSelectedStage(st)}
+                  stars={stageStars}
+                  onSfx={(n) => sfx(n)}
+                />
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">{(listData?.stages || []).map((st: any) => renderStageCard(st))}</div>
+              )}
             </>
           )}
         </main>
+
+        {/* แผ่นรายละเอียดด่าน (เปิดจากแผนที่) */}
+        {selectedStage &&
+          (() => {
+            const st = (listData?.stages || []).find((x: any) => x.id === selectedStage.id) || selectedStage
+            return (
+              <div className="fixed inset-0 z-40 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setSelectedStage(null)}>
+                <div
+                  className="w-full sm:max-w-md max-h-[88vh] overflow-y-auto rounded-t-[2rem] sm:rounded-[2rem] bg-white shadow-2xl p-3"
+                  style={{ animation: 'mon-pop .25s ease-out' }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex justify-end pb-1">
+                    <button type="button" onClick={() => setSelectedStage(null)} className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 font-black text-sm cursor-pointer">
+                      ✕
+                    </button>
+                  </div>
+                  {renderStageCard(st)}
+                </div>
+              </div>
+            )
+          })()}
 
         {/* Modal แสดงกระดานผู้พิชิตทั้งหมดของด่านที่เลือก */}
         {stageBoard && (
@@ -928,6 +1028,25 @@ export default function MonsterPage() {
           <h2 className="text-2xl font-black text-gray-800">
             {summary.won ? (summary.perfect ? 'สุดยอด! ไม่พลาดเลย' : `ปราบ ${stage?.name} สำเร็จ!`) : 'ไม่เป็นไร ลองใหม่ได้!'}
           </h2>
+          {summary.won &&
+            (() => {
+              const n = starsFor(summary.wrong ?? 0)
+              const prev = stageStars?.[String(stage?.id)]?.stars ?? 0
+              return (
+                <div className="space-y-1">
+                  <div className="text-4xl tracking-widest">
+                    {[1, 2, 3].map((i) => (
+                      <span key={i} className={i <= n ? '' : 'grayscale opacity-25'} style={i <= n ? { display: 'inline-block', animation: `mr-hero .6s ease-out ${0.5 + i * 0.25}s both` } : undefined}>
+                        ⭐
+                      </span>
+                    ))}
+                  </div>
+                  {stageStars && prev === 0 && <p className="text-xs font-black text-amber-600">🎉 ได้ดาวด่านนี้เป็นครั้งแรก!</p>}
+                  {stageStars && prev > 0 && n > prev && <p className="text-xs font-black text-amber-600">✨ ทำลายสถิติดาวของตัวเอง!</p>}
+                  {n < 3 && <p className="text-[10px] font-bold text-gray-400">{n === 2 ? 'ไม่พลาดเลยสักข้อ = 3 ดาว' : 'ผิดไม่เกิน 1 ข้อ = 2 ดาว • ไม่พลาดเลย = 3 ดาว'}</p>}
+                </div>
+              )
+            })()}
           {levelUp && <p className="text-sm font-black text-purple-600 animate-bounce">🆙 เลเวลอัปแล้ว!</p>}
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-2xl bg-emerald-50 py-2">
