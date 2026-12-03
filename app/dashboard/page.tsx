@@ -476,6 +476,8 @@ export default function StudentDashboard() {
   const [viewMode, setViewMode] = useState<'day' | 'backlog'>('day')
   // 🗺️ รูปแบบการแสดงการบ้าน: map = แผนที่รายสัปดาห์ (ค่าเริ่มต้น) / list = รายการรายวันแบบเดิม
   const [hwLayout, setHwLayout] = useState<'map' | 'list'>('map')
+  // หัวข้อสัปดาห์แยกตามระดับชั้น: { 'YYYY-MM-DD(วันเสาร์)|ป.4': 'เศษส่วน' } (ตาราง homework_week_topics)
+  const [weekTopics, setWeekTopics] = useState<Record<string, string>>({})
   useEffect(() => {
     try {
       const v = localStorage.getItem('kc_hw_layout')
@@ -615,6 +617,16 @@ export default function StudentDashboard() {
         .order('created_at', { ascending: false })
 
       setProblemSets(setsData || [])
+
+      // หัวข้อสัปดาห์แยกตามชั้น (ถ้ายังไม่ได้รัน SQL สร้างตาราง ก็ข้ามไปเฉยๆ ไม่กระทบส่วนอื่น)
+      const { data: topicRows, error: topicErr } = await supabase.from('homework_week_topics').select('week_start, group_name, topic')
+      if (!topicErr && topicRows) {
+        const m: Record<string, string> = {}
+        topicRows.forEach((r: any) => {
+          if (r.topic) m[`${String(r.week_start).slice(0, 10)}|${r.group_name}`] = r.topic
+        })
+        setWeekTopics(m)
+      }
 
       const { data: allProbs } = await supabase
         .from('problems')
@@ -955,17 +967,39 @@ export default function StudentDashboard() {
     setProblemSets((prev) => prev.map((s) => (s.id === setId ? { ...s, is_optional: value } : s)))
   }
 
-  // แอดมินตั้งหัวข้อสัปดาห์ (ใช้กับแผนที่การบ้าน) — ต้องมีคอลัมน์ problem_sets.week_topic
-  const handleSetWeekTopic = async (setIds: string[], topic: string) => {
-    const { error } = await supabase
-      .from('problem_sets')
-      .update({ week_topic: topic || null })
-      .in('id', setIds)
-    if (error) {
-      alert(`บันทึกหัวข้อไม่สำเร็จ: ${error.message}\n(ถ้าเพิ่งเริ่มใช้ ต้องรัน SQL เพิ่มคอลัมน์ week_topic ก่อน)`)
-      return false
+  // แอดมินบันทึกหัวข้อของสัปดาห์หนึ่ง แยกตามระดับชั้น (หัวข้อว่าง = ลบ) — ต้องมีตาราง homework_week_topics
+  const handleSaveWeekTopics = async (weekStart: string, topics: Record<string, string>) => {
+    const rows: any[] = []
+    const removeGroups: string[] = []
+    Object.entries(topics).forEach(([g, t]) => {
+      const v = (t || '').trim()
+      if (v) rows.push({ week_start: weekStart, group_name: g, topic: v, updated_at: new Date().toISOString() })
+      else removeGroups.push(g)
+    })
+    const hint = '\n(ถ้าเพิ่งเริ่มใช้ ต้องรัน SQL สร้างตาราง homework_week_topics ก่อน)'
+    if (rows.length) {
+      const { error } = await supabase.from('homework_week_topics').upsert(rows, { onConflict: 'week_start,group_name' })
+      if (error) {
+        alert(`บันทึกหัวข้อไม่สำเร็จ: ${error.message}${hint}`)
+        return false
+      }
     }
-    setProblemSets((prev) => prev.map((s) => (setIds.includes(s.id) ? { ...s, week_topic: topic || null } : s)))
+    if (removeGroups.length) {
+      const { error } = await supabase.from('homework_week_topics').delete().eq('week_start', weekStart).in('group_name', removeGroups)
+      if (error) {
+        alert(`ลบหัวข้อไม่สำเร็จ: ${error.message}${hint}`)
+        return false
+      }
+    }
+    setWeekTopics((prev) => {
+      const next = { ...prev }
+      Object.entries(topics).forEach(([g, t]) => {
+        const k = `${weekStart}|${g}`
+        if ((t || '').trim()) next[k] = t.trim()
+        else delete next[k]
+      })
+      return next
+    })
     return true
   }
 
@@ -1720,7 +1754,10 @@ export default function StudentDashboard() {
               todayStr={todayStr}
               isAdmin={isAdmin}
               renderCard={renderSetCard}
-              onSetWeekTopic={handleSetWeekTopic}
+              weekTopics={weekTopics}
+              groups={['ป.4', 'ป.5', 'ป.6', 'ม.1', 'ม.2', 'ม.3']}
+              selectedGroup={selectedGroup}
+              onSaveWeekTopics={handleSaveWeekTopics}
             />
           ) : (
             <>

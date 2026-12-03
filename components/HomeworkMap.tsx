@@ -15,8 +15,11 @@
  *  - อันดับประจำสัปดาห์ (คำนวณจากข้อมูลที่หน้าหลักมีอยู่แล้ว ไม่ต้อง query เพิ่ม)
  *  - แตะด่าน → เปิดการ์ดชุดโจทย์เดิม (renderCard) ซึ่งมีปุ่มเริ่มทำ / แถบผู้ที่ทำแล้ว / ตัวเลือกแอดมิน ครบเหมือนเดิม
  *
- * ไม่มีการเรียกฐานข้อมูลในไฟล์นี้ (แอดมินตั้งหัวข้อสัปดาห์ผ่าน onSetWeekTopic ที่หน้าหลักส่งมา)
- * หัวข้อสัปดาห์อ่านจากคอลัมน์ problem_sets.week_topic (ไม่บังคับ — ถ้าไม่มีจะแสดงเป็น "สัปดาห์ที่ N")
+ * ไม่มีการเรียกฐานข้อมูลในไฟล์นี้ (แอดมินบันทึกหัวข้อผ่าน onSaveWeekTopics ที่หน้าหลักส่งมา)
+ * หัวข้อสัปดาห์แยกตาม "สัปดาห์ × ระดับชั้น" (weekTopics: { 'YYYY-MM-DD|ป.4': 'เศษส่วน' }) — ป.4 ป.5 ป.6 ตั้งหัวข้อต่างกันได้
+ *  - มุมมองระดับชั้นเดียว → โชว์หัวข้อของชั้นนั้น
+ *  - มุมมอง "ทุกระดับชั้น" → โชว์รวม เช่น "ป.4 เศษส่วน • ป.5 ทศนิยม"
+ *  - ไม่ตั้ง = ใช้ problem_sets.week_topic (ของเดิม) หรือ "สัปดาห์ที่ N"
  */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -37,8 +40,14 @@ type Props = {
   isAdmin?: boolean
   /** วาดการ์ดชุดโจทย์เดิมในแผ่นรายละเอียด */
   renderCard: (set: any) => ReactNode
-  /** แอดมินตั้งหัวข้อสัปดาห์ (คืน true = สำเร็จ) */
-  onSetWeekTopic?: (setIds: string[], topic: string) => Promise<boolean> | boolean | void
+  /** หัวข้อสัปดาห์แยกตามชั้น: key = `${วันเสาร์ต้นสัปดาห์}|${ระดับชั้น}` */
+  weekTopics?: Record<string, string>
+  /** ระดับชั้นทั้งหมดที่แอดมินตั้งหัวข้อได้ เช่น ['ป.4','ป.5',...] */
+  groups?: string[]
+  /** ตัวกรองระดับชั้นที่เลือกอยู่ ('all' = ทุกระดับชั้น) */
+  selectedGroup?: string
+  /** แอดมินบันทึกหัวข้อของสัปดาห์หนึ่ง { ระดับชั้น: หัวข้อ } (ว่าง = ลบ) คืน true = สำเร็จ */
+  onSaveWeekTopics?: (weekStart: string, topics: Record<string, string>) => Promise<boolean> | boolean | void
 }
 
 // ───────────── วัน / สัปดาห์ (เสาร์ = วันแรกของสัปดาห์) ─────────────
@@ -111,31 +120,50 @@ type Week = {
   topic: string
 }
 
-// กลุ่มอวาตาร์เล็กๆ ที่ยืนเรียงกัน (ซ้อนกันเล็กน้อย) + "+N" ถ้ามีมากกว่าที่แสดง
-function MiniAvatars({ users, max, meId, onClick }: { users: any[]; max: number; meId?: string; onClick?: () => void }) {
-  const shown = users.slice(0, max)
-  const extra = users.length - shown.length
+// ป้ายอันดับแบบเดียวกับกระดานผู้นำ: 1 = ทอง, 2 = เงิน, 3 = ทองแดง, ที่เหลือ (ทุกคนที่ทำแล้ว) = เขียว
+const rankBadgeClass = (rank: number) =>
+  rank === 0 ? 'bg-amber-400 text-white' : rank === 1 ? 'bg-slate-300 text-white' : rank === 2 ? 'bg-amber-700 text-white' : 'bg-emerald-500 text-white'
+
+// กลุ่มอวาตาร์ที่ยืนอยู่ด้วยกัน — ซ้อนทับกันเล็กน้อย แสดง "ทุกคน" ไม่ตัด +N และไม่มีป้ายอันดับ
+// ถ้ามีมากกว่า perRow คน จะห่อขึ้นบรรทัดใหม่ (ซ้อนกันแน่นๆ) เพื่อไม่ให้ล้นแผนที่
+const AV = 32
+const AV_OVERLAP = 11
+function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRow?: number; meId?: string; onClick?: () => void }) {
+  const cols = Math.min(users.length, perRow)
   return (
-    <div className="flex items-center cursor-pointer" onClick={onClick}>
-      {shown.map((u, i) => (
+    <div
+      className="flex flex-wrap items-center cursor-pointer"
+      style={{ width: cols * (AV - AV_OVERLAP) + AV_OVERLAP, paddingLeft: AV_OVERLAP, rowGap: 2 }}
+      onClick={onClick}
+    >
+      {users.map((u, i) => (
         <span
           key={u.id}
           title={u.display_name || 'นักเรียน'}
-          className={`hm-anim w-8 h-8 shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${u.id === meId ? 'border-fuchsia-500' : 'border-white'} ${i > 0 ? '-ml-2.5' : ''}`}
-          style={{ animation: `hm-idle 2.4s ease-in-out ${i * 0.35}s infinite` }}
+          className={`hm-anim shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${u.id === meId ? 'border-fuchsia-500' : 'border-white'}`}
+          style={{ width: AV, height: AV, marginLeft: -AV_OVERLAP, animation: `hm-idle 2.4s ease-in-out ${(i % 6) * 0.3}s infinite` }}
         >
           <AvatarDisplay user={u} size="xs" />
         </span>
       ))}
-      {extra > 0 && (
-        <span className="-ml-2.5 w-8 h-8 shrink-0 rounded-full bg-purple-600 text-white text-[10px] font-black flex items-center justify-center border-2 border-white shadow">+{extra}</span>
-      )}
     </div>
   )
 }
 
-export default function HomeworkMap({ sets, completions, completionsBySet, student, todayStr, isAdmin, renderCard, onSetWeekTopic }: Props) {
+export default function HomeworkMap({ sets, completions, completionsBySet, student, todayStr, isAdmin, renderCard, weekTopics = {}, groups = [], selectedGroup = 'all', onSaveWeekTopics }: Props) {
   // ───────────── จัดชุดโจทย์เป็นสัปดาห์ ─────────────
+  // หัวข้อสัปดาห์ตามชั้นที่กำลังดู
+  const topicFor = (start: string, items: Item[]) => {
+    if (selectedGroup !== 'all') {
+      const t = (weekTopics[`${start}|${selectedGroup}`] || '').trim()
+      if (t) return t
+    } else {
+      const parts = groups.map((g) => ((weekTopics[`${start}|${g}`] || '').trim() ? `${g} ${weekTopics[`${start}|${g}`].trim()}` : '')).filter(Boolean)
+      if (parts.length) return parts.join(' • ')
+    }
+    return items.map((i) => String(i.set.week_topic || '').trim()).find(Boolean) || '' // ของเดิม (ก่อนแยกตามชั้น)
+  }
+
   const weeks: Week[] = useMemo(() => {
     const map = new Map<string, any[]>()
     sets.forEach((s) => {
@@ -184,10 +212,11 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           optDone: opt.filter((i) => i.perfect).length,
           optTotal: opt.length,
           pendingOverdue: items.filter((i) => i.overdue).length,
-          topic: items.map((i) => String(i.set.week_topic || '').trim()).find(Boolean) || '',
+          topic: topicFor(start, items),
         }
       })
-  }, [sets, completions, todayStr])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sets, completions, todayStr, weekTopics, selectedGroup, groups])
 
   // สัปดาห์ที่เปิดอยู่: สัปดาห์ปัจจุบัน → (ถ้าไม่มี) สัปดาห์เก่าสุดที่ยังค้าง → สัปดาห์หน้า → สัปดาห์ล่าสุด
   const defaultStart = useMemo(() => {
@@ -219,50 +248,6 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
     return { frontier, marker, allDone: total > 0 && frontier < 0 }
   }, [req, total])
 
-  const layout = useMemo(() => {
-    const pts: { x: number; y: number; boss: boolean }[] = []
-    let y = FIRST_Y
-    req.forEach((_, i) => {
-      const boss = total >= 3 && i === total - 1
-      const x = boss ? 50 : 50 + 25 * Math.sin(i * 1.35 + 0.6)
-      pts.push({ x, y, boss })
-      y += boss ? STEP + 12 : STEP
-    })
-    const hasReq = pts.length > 0
-    const finishY = hasReq ? pts[pts.length - 1].y + 124 : 0 // แบนเนอร์เส้นชัย
-    const mainBottom = hasReq ? finishY + 28 + 54 : 70 // แถวผู้พิชิตครบสัปดาห์อยู่ใต้แบนเนอร์
-    const bonusPts: { x: number; y: number }[] = []
-    let bonusTop = 0
-    let height = mainBottom + 20
-    if (opt.length) {
-      bonusTop = mainBottom + 14
-      opt.forEach((_, k) => {
-        const row = Math.floor(k / 3)
-        const inRow = Math.min(3, opt.length - row * 3)
-        const x = inRow === 3 ? [20, 50, 80][k % 3] : inRow === 2 ? [35, 65][k % 3] : 50
-        bonusPts.push({ x, y: bonusTop + 90 + row * OPT_ROW })
-      })
-      height = bonusTop + 90 + (Math.ceil(opt.length / 3) - 1) * OPT_ROW + 120
-    }
-    return { pts, hasReq, finishY, bonusPts, bonusTop, height }
-  }, [req, opt, total])
-
-  // อันดับประจำสัปดาห์ (เฉพาะการบ้านบังคับ): นับชุดที่ทำเต็ม 100%
-  const leaders = useMemo(() => {
-    const m = new Map<string, { user: any; perfect: number; any: number }>()
-    req.forEach((it) => {
-      ;(completionsBySet[it.set.id] || []).forEach((u: any) => {
-        const cur = m.get(u.id) || { user: u, perfect: 0, any: 0 }
-        cur.any += 1
-        if (u.isPerfect) cur.perfect += 1
-        m.set(u.id, cur)
-      })
-    })
-    return Array.from(m.values())
-      .sort((a, b) => b.perfect - a.perfect || b.any - a.any)
-      .slice(0, 3)
-  }, [req, completionsBySet])
-
   // คนที่พิชิตการบ้านบังคับครบทั้งสัปดาห์ → ยืนที่เส้นชัย
   const finishers = useMemo(() => {
     if (!req.length) return []
@@ -279,6 +264,51 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
       .filter((c) => c.n >= req.length)
       .map((c) => c.user)
   }, [req, completionsBySet])
+
+  const layout = useMemo(() => {
+    const pts: { x: number; y: number; boss: boolean }[] = []
+    let y = FIRST_Y
+    req.forEach((_, i) => {
+      const boss = total >= 3 && i === total - 1
+      const x = boss ? 50 : 50 + 25 * Math.sin(i * 1.35 + 0.6)
+      pts.push({ x, y, boss })
+      y += boss ? STEP + 12 : STEP
+    })
+    const hasReq = pts.length > 0
+    const finishY = hasReq ? pts[pts.length - 1].y + 124 : 0 // แบนเนอร์เส้นชัย
+    const finisherRows = Math.max(1, Math.ceil(finishers.length / 14))
+    const mainBottom = hasReq ? finishY + 28 + 54 + (finisherRows - 1) * 36 : 70 // แถวผู้พิชิตครบสัปดาห์อยู่ใต้แบนเนอร์ (ห่อบรรทัดได้)
+    const bonusPts: { x: number; y: number }[] = []
+    let bonusTop = 0
+    let height = mainBottom + 20
+    if (opt.length) {
+      bonusTop = mainBottom + 14
+      opt.forEach((_, k) => {
+        const row = Math.floor(k / 3)
+        const inRow = Math.min(3, opt.length - row * 3)
+        const x = inRow === 3 ? [20, 50, 80][k % 3] : inRow === 2 ? [35, 65][k % 3] : 50
+        bonusPts.push({ x, y: bonusTop + 90 + row * OPT_ROW })
+      })
+      height = bonusTop + 90 + (Math.ceil(opt.length / 3) - 1) * OPT_ROW + 120
+    }
+    return { pts, hasReq, finishY, bonusPts, bonusTop, height }
+  }, [req, opt, total, finishers])
+
+  // อันดับประจำสัปดาห์ (เฉพาะการบ้านบังคับ): นับชุดที่ทำเต็ม 100%
+  const leaders = useMemo(() => {
+    const m = new Map<string, { user: any; perfect: number; any: number }>()
+    req.forEach((it) => {
+      ;(completionsBySet[it.set.id] || []).forEach((u: any) => {
+        const cur = m.get(u.id) || { user: u, perfect: 0, any: 0 }
+        cur.any += 1
+        if (u.isPerfect) cur.perfect += 1
+        m.set(u.id, cur)
+      })
+    })
+    // ทุกคนที่ทำแล้วอย่างน้อย 1 ชุดอยู่ในตาราง (ไม่ตัดเหลือ 3 อันดับ)
+    return Array.from(m.values()).sort((a, b) => b.perfect - a.perfect || b.any - a.any)
+  }, [req, completionsBySet])
+  const [showAllLeaders, setShowAllLeaders] = useState(false)
 
   // ───────────── ตัวละครเดินไปด่านใหม่ ─────────────
   const userKey = String(student?.id ?? 'me')
@@ -332,7 +362,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
 
   // แอดมิน: ตั้งหัวข้อสัปดาห์
   const [editingTopic, setEditingTopic] = useState(false)
-  const [topicDraft, setTopicDraft] = useState('')
+  const [topicDrafts, setTopicDrafts] = useState<Record<string, string>>({})
   const [savingTopic, setSavingTopic] = useState(false)
 
   if (!wk) {
@@ -374,9 +404,9 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
   const marchD = info.frontier > 0 ? `M ${pts[info.frontier - 1].x} ${pts[info.frontier - 1].y} ${seg(info.frontier - 1, info.frontier)}` : ''
 
   const saveTopic = async () => {
-    if (!onSetWeekTopic || savingTopic) return
+    if (!onSaveWeekTopics || savingTopic) return
     setSavingTopic(true)
-    const ok = await onSetWeekTopic(wk.items.map((i) => String(i.set.id)), topicDraft.trim())
+    const ok = await onSaveWeekTopics(wk.start, topicDrafts)
     setSavingTopic(false)
     if (ok !== false) setEditingTopic(false)
   }
@@ -470,6 +500,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           </span>
           <p className={`mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black max-w-[120px] truncate shadow-sm ${isCurrent ? 'bg-fuchsia-600 text-white' : 'bg-white/90 text-gray-800'}`}>
             {isCurrent ? '👉 ' : ''}
+            {selectedGroup === 'all' && it.set.target_group && it.set.target_group !== 'ทั่วไป' ? `[${it.set.target_group}] ` : ''}
             {it.set.title}
           </p>
           {it.perfect ? (
@@ -495,12 +526,13 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           <div
             className="absolute"
             style={{
-              top: size / 2 - 16,
+              top: size / 2,
+              transform: 'translateY(-50%)',
               ...(side === 'right' ? { left: `calc(50% + ${size / 2 + 6}px)` } : { right: `calc(50% + ${size / 2 + 6}px)` }),
               zIndex: 6,
             }}
           >
-            <MiniAvatars users={friends} max={3} onClick={() => setSelectedId(String(it.set.id))} />
+            <MiniAvatars users={friends} perRow={6} onClick={() => setSelectedId(String(it.set.id))} />
           </div>
         )}
       </div>
@@ -612,11 +644,15 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-black text-purple-700">{pct}%</span>
-            {isAdmin && onSetWeekTopic && (
+            {isAdmin && onSaveWeekTopics && (
               <button
                 type="button"
                 onClick={() => {
-                  setTopicDraft(wk.topic)
+                  const d: Record<string, string> = {}
+                  groups.forEach((g) => {
+                    d[g] = weekTopics[`${wk.start}|${g}`] || ''
+                  })
+                  setTopicDrafts(d)
                   setEditingTopic((v) => !v)
                 }}
                 className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-extrabold text-amber-800 cursor-pointer"
@@ -628,22 +664,37 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         </div>
 
         {isAdmin && editingTopic && (
-          <div className="flex flex-wrap gap-2 p-2.5 rounded-2xl bg-amber-50/70 border border-amber-200">
-            <input
-              value={topicDraft}
-              onChange={(e) => setTopicDraft(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && saveTopic()}
-              placeholder="เช่น เศษส่วน / ทศนิยม / สมการ (เว้นว่าง = ใช้ 'สัปดาห์ที่ N')"
-              className="flex-1 min-w-[12rem] px-3 py-2 rounded-xl border border-amber-200 text-xs font-bold outline-none focus:ring-2 focus:ring-amber-400 bg-white"
-            />
-            <button
-              type="button"
-              onClick={saveTopic}
-              disabled={savingTopic}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
-            >
-              {savingTopic ? 'กำลังบันทึก...' : 'บันทึก'}
-            </button>
+          <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
+            <p className="text-[11px] font-extrabold text-amber-900">
+              ✏️ หัวข้อของสัปดาห์ {dateRange} — แยกตามระดับชั้น (เว้นว่าง = ไม่ตั้ง / ใช้ "สัปดาห์ที่ N")
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {groups.map((g) => (
+                <label key={g} className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${g === selectedGroup ? 'bg-white border-amber-400 ring-2 ring-amber-200' : 'bg-white/70 border-amber-200'}`}>
+                  <span className="w-9 shrink-0 text-xs font-black text-indigo-700">{g}</span>
+                  <input
+                    value={topicDrafts[g] || ''}
+                    onChange={(e) => setTopicDrafts((d) => ({ ...d, [g]: e.target.value }))}
+                    onKeyDown={(e) => e.key === 'Enter' && saveTopic()}
+                    placeholder="เช่น เศษส่วน / ทศนิยม"
+                    className="flex-1 min-w-0 px-2 py-1 rounded-lg text-xs font-bold outline-none focus:ring-2 focus:ring-amber-400 bg-transparent"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingTopic(false)} className="px-4 py-2 rounded-xl bg-white hover:bg-gray-100 border border-gray-200 text-xs font-extrabold text-gray-600 cursor-pointer">
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={saveTopic}
+                disabled={savingTopic}
+                className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {savingTopic ? 'กำลังบันทึก...' : 'บันทึกหัวข้อ'}
+              </button>
+            </div>
           </div>
         )}
 
@@ -652,23 +703,32 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         </div>
 
         {leaders.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-black text-gray-500">🏅 ผู้นำประจำสัปดาห์:</span>
-            {leaders.map((l, i) => (
-              <span
-                key={l.user.id}
-                className={`flex items-center gap-1.5 pl-1.5 pr-2.5 py-0.5 rounded-full border text-[11px] font-black ${
-                  l.user.id === student?.id ? 'bg-fuchsia-50 border-fuchsia-300 text-fuchsia-800' : 'bg-gray-50 border-gray-200 text-gray-700'
-                }`}
-              >
-                <span>{MEDALS[i]}</span>
-                <span className="w-7 h-7 rounded-full overflow-hidden flex items-center justify-center shrink-0">
-                  <AvatarDisplay user={l.user} size="xs" />
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-black text-gray-500">🏅 คนที่ทำแล้วในสัปดาห์นี้ ({leaders.length} คน)</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {(showAllLeaders ? leaders : leaders.slice(0, 8)).map((l, i) => (
+                <span
+                  key={l.user.id}
+                  className={`flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full border text-[11px] font-black ${
+                    l.user.id === student?.id ? 'bg-fuchsia-50 border-fuchsia-300 text-fuchsia-800' : 'bg-gray-50 border-gray-200 text-gray-700'
+                  }`}
+                >
+                  <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black shrink-0 ${rankBadgeClass(i)}`}>{i + 1}</span>
+                  <span className="w-7 h-7 rounded-full overflow-hidden flex items-center justify-center shrink-0">
+                    <AvatarDisplay user={l.user} size="xs" />
+                  </span>
+                  <span className="max-w-[90px] truncate">{l.user.display_name || 'นักเรียน'}</span>
+                  <span className="text-emerald-600">
+                    {l.perfect}/{wk.total}
+                  </span>
                 </span>
-                <span className="max-w-[90px] truncate">{l.user.display_name || 'นักเรียน'}</span>
-                <span className="text-emerald-600">{l.perfect}/{wk.total}</span>
-              </span>
-            ))}
+              ))}
+              {leaders.length > 8 && (
+                <button type="button" onClick={() => setShowAllLeaders((v) => !v)} className="px-2.5 py-1 rounded-full bg-purple-50 hover:bg-purple-100 text-[11px] font-black text-purple-700 cursor-pointer">
+                  {showAllLeaders ? 'ย่อ' : `ดูทั้งหมด (${leaders.length})`}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -749,9 +809,9 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
               {info.allDone ? '🏆 พิชิตสัปดาห์นี้แล้ว!' : '🏁 เก็บให้ครบเพื่อพิชิตสัปดาห์'}
             </div>
             {finishers.length > 0 ? (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/85 shadow">
-                <span className="text-[10px] font-black text-emerald-700">👑 พิชิตครบแล้ว</span>
-                <MiniAvatars users={finishers} max={6} meId={student?.id} onClick={() => {}} />
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-3xl bg-white/85 shadow max-w-[94%]">
+                <span className="text-[10px] font-black text-emerald-700 shrink-0">👑 พิชิตครบแล้ว</span>
+                <MiniAvatars users={finishers} perRow={14} meId={student?.id} />
               </div>
             ) : (
               <span className="px-2.5 py-0.5 rounded-full bg-white/70 text-[10px] font-black text-gray-500">ยังไม่มีใครพิชิตครบ — เป็นคนแรกเลย!</span>

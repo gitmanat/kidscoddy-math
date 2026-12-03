@@ -4,7 +4,8 @@
  * AdventureMap.tsx — แผนที่ผจญภัยปราบอสูร (KidsCoddy)
  *
  *  - ด่านเรียงเป็นเส้นทางคดเคี้ยว แบ่งเป็นโซนธีมต่างกัน แต่ละโซนปิดท้ายด้วยบอส
- *  - สถานะด่าน: ผ่านแล้ว (ทอง) · ด่านถัดไป (กะพริบ + ตัวละครของเด็กยืนอยู่) · เล่นได้ · ล็อก (ต้องถึงเลเวล)
+ *  - สถานะด่าน: ผ่านแล้ว (เขียว) · ด่านถัดไป (กะพริบ + ตัวละครของเด็กยืนอยู่) · เล่นได้ · ล็อก (ต้องถึงเลเวล)
+ *  - เพื่อนที่พิชิตด่านแล้วจะยืนอยู่ข้างด่านนั้น (ซ้อนทับกัน แสดงทุกคน) — ส่งผ่าน prop clearedBy
  *  - ชนะด่านแล้วกลับมาที่แผนที่ ตัวละครจะเดินจากด่านเดิมไปด่านใหม่ พร้อมเอฟเฟกต์ปลดล็อก
  *  - แตะด่านเพื่อเปิดรายละเอียด (ให้หน้าหลักเป็นคนแสดง) — ไม่มีการเรียกฐานข้อมูลในไฟล์นี้
  *
@@ -31,6 +32,8 @@ type Props = {
   onSelect: (stage: any) => void
   /** ดาวรายด่าน จาก monster_stage_stars: { [stage_id]: { stars: 1..3 } } (ไม่ส่ง = ไม่แสดงดาว) */
   stars?: Record<string, { stars: number }> | null
+  /** คนที่พิชิตแต่ละด่านแล้ว: { [stage_id]: user[] } (ผู้ใช้ปัจจุบันจะถูกข้ามให้เอง) — ไม่ส่ง = ไม่แสดง */
+  clearedBy?: Record<string, any[]> | null
   onSfx?: (name: 'whoosh' | 'combo' | 'tick') => void
 }
 
@@ -50,10 +53,31 @@ const FIRST_Y = 112
 const NODE = 62
 const BOSS = 84
 
+// กลุ่มอวาตาร์ที่ยืนอยู่ด้วยกัน — ซ้อนทับกันเล็กน้อย แสดง "ทุกคน" (ห่อขึ้นแถวใหม่เมื่อเกิน perRow คน)
+const AV = 32
+const AV_OVERLAP = 11
+function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRow?: number; meId?: string; onClick?: () => void }) {
+  const cols = Math.min(users.length, perRow)
+  return (
+    <div className="flex flex-wrap items-center cursor-pointer" style={{ width: cols * (AV - AV_OVERLAP) + AV_OVERLAP, paddingLeft: AV_OVERLAP, rowGap: 2 }} onClick={onClick}>
+      {users.map((u, i) => (
+        <span
+          key={u.id ?? i}
+          title={u.display_name || 'นักเรียน'}
+          className={`am-anim shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${u.id === meId ? 'border-fuchsia-500' : 'border-white'}`}
+          style={{ width: AV, height: AV, marginLeft: -AV_OVERLAP, animation: `am-idle 2.4s ease-in-out ${(i % 6) * 0.3}s infinite` }}
+        >
+          <AvatarDisplay user={u} size="xs" />
+        </span>
+      ))}
+    </div>
+  )
+}
+
 // จำว่าเด็กแต่ละคนเคยอยู่ด่านไหน เพื่อเล่นแอนิเมชันเดินไปด่านใหม่ตอนกลับมาที่แผนที่
 const lastFrontier: Record<string, string> = {}
 
-export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars }: Props) {
+export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy }: Props) {
   const total = stages.length
   const zoneSize = total <= 5 ? Math.max(1, total) : total <= 9 ? 3 : 5
 
@@ -169,7 +193,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
   const starOf = (id: string | number) => stars?.[String(id)]?.stars
   const starsHave = stages.reduce((sum, s) => sum + (starOf(s.id) || 0), 0)
 
-  // เส้นทาง: ทั้งหมด (ประเทียบเส้นประ) + ส่วนที่เดินผ่านแล้ว (ทอง)
+  // เส้นทาง: ทั้งหมด (ประเทียบเส้นประ) + ส่วนที่เดินผ่านแล้ว (เขียว)
   const seg = (a: number, b: number) => {
     const A = pts[a]
     const B = pts[b]
@@ -204,6 +228,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
         @keyframes am-march{to{stroke-dashoffset:-24}}
         @keyframes am-pop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.25);opacity:1}100%{transform:scale(1)}}
         @keyframes am-spark{0%{transform:translate(0,0) scale(.4);opacity:1}100%{transform:translate(var(--sx),var(--sy)) scale(1.1);opacity:0}}
+        @keyframes am-idle{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
         @keyframes am-sway{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-4px) rotate(3deg)}}
         @keyframes am-glow{0%,100%{filter:drop-shadow(0 0 4px rgba(244,63,94,.5))}50%{filter:drop-shadow(0 0 14px rgba(244,63,94,.95))}}
         @media (prefers-reduced-motion: reduce){.am-anim{animation:none!important}}
@@ -218,7 +243,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
           <span className="text-xs font-black text-purple-700">{stars ? `⭐ ${starsHave}/${total * 3}` : `${pct}%`}</span>
         </div>
         <div className="h-3 rounded-full bg-purple-100 overflow-hidden">
-          <div className="h-full bg-gradient-to-r from-purple-500 via-fuchsia-500 to-amber-400 transition-all duration-700" style={{ width: `${pct}%` }} />
+          <div className="h-full bg-gradient-to-r from-emerald-400 to-emerald-600 transition-all duration-700" style={{ width: `${pct}%` }} />
         </div>
         <p className="text-[11px] font-bold text-gray-500">
           {info.frontier >= 0
@@ -271,7 +296,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
         <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 100 ${height}`} preserveAspectRatio="none" aria-hidden="true">
           <path d={allD} fill="none" stroke="rgba(0,0,0,.18)" strokeWidth={12} strokeLinecap="round" vectorEffect="non-scaling-stroke" transform="translate(0.4 3)" />
           <path d={allD} fill="none" stroke="rgba(255,255,255,.9)" strokeWidth={9} strokeLinecap="round" strokeDasharray="1 14" vectorEffect="non-scaling-stroke" />
-          {doneD && <path d={doneD} fill="none" stroke="#f59e0b" strokeWidth={8} strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
+          {doneD && <path d={doneD} fill="none" stroke="#10b981" strokeWidth={8} strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
           {marchD && <path d={marchD} className="am-anim" fill="none" stroke="#d946ef" strokeWidth={5} strokeLinecap="round" strokeDasharray="8 16" vectorEffect="non-scaling-stroke" style={{ animation: 'am-march .9s linear infinite' }} />}
         </svg>
 
@@ -282,8 +307,10 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
           const isLocked = info.locked[i]
           const isCurrent = i === info.frontier
           const size = p.boss ? BOSS : NODE
+          const friends = (clearedBy?.[String(s.id)] || []).filter((u: any) => u && u.id !== student?.id)
+          const side = p.x > 50 ? 'left' : 'right' // ให้เพื่อนยืนด้านที่ใกล้กลางจอ ไม่ล้นขอบ
           const tone = isCleared
-            ? 'bg-gradient-to-br from-amber-200 to-yellow-400 border-amber-500'
+            ? 'bg-gradient-to-br from-emerald-100 to-emerald-400 border-emerald-600'
             : isLocked
               ? 'bg-gray-200 border-gray-300'
               : isCurrent
@@ -323,7 +350,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                   {p.boss && <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-2xl leading-none drop-shadow">👑</span>}
                   {isCleared && (
                     <span
-                      className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-emerald-500 border-2 border-white text-white text-xs font-black flex items-center justify-center shadow"
+                      className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-emerald-600 border-2 border-white text-white text-xs font-black flex items-center justify-center shadow"
                       style={stamped === i ? { animation: 'am-pop .6s ease-out' } : undefined}
                     >
                       ✓
@@ -359,8 +386,23 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                     ))}
                   </div>
                 )}
-                {isCleared && (s.wins || 0) > 1 && <span className="mt-0.5 text-[9px] font-black text-amber-700">ชนะ ×{s.wins}</span>}
+                {isCleared && (s.wins || 0) > 1 && <span className="mt-0.5 text-[9px] font-black text-emerald-700">ชนะ ×{s.wins}</span>}
               </div>
+
+              {/* เพื่อนที่พิชิตด่านนี้แล้ว ยืนอยู่ข้างด่าน */}
+              {friends.length > 0 && (
+                <div
+                  className="absolute"
+                  style={{
+                    top: size / 2,
+                    transform: 'translateY(-50%)',
+                    ...(side === 'right' ? { left: `calc(50% + ${size / 2 + 6}px)` } : { right: `calc(50% + ${size / 2 + 6}px)` }),
+                    zIndex: 6,
+                  }}
+                >
+                  <MiniAvatars users={friends} perRow={6} onClick={() => onSelect(s)} />
+                </div>
+              )}
             </div>
           )
         })}

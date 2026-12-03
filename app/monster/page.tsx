@@ -162,7 +162,8 @@ export default function MonsterPage() {
   const loadSocial = async (userId: string) => {
     try {
       const [{ data: t }, { data: m }] = await Promise.all([
-        supabase.rpc('monster_stage_tops', { p_stage_id: null, p_top: 5 }),
+        // ขอมาถึง 100 อันดับต่อด่าน เพื่อให้แผนที่แสดงทุกคนที่พิชิตแล้ว (การ์ดด่านยังโชว์แค่ 5 อันดับแรกด้วย slice เดิม)
+        supabase.rpc('monster_stage_tops', { p_stage_id: null, p_top: 100 }),
         supabase.rpc('monster_my_stats', { p_user_id: userId }),
       ])
       setTops(t || {})
@@ -906,6 +907,9 @@ export default function MonsterPage() {
                   student={student}
                   onSelect={(st) => setSelectedStage(st)}
                   stars={stageStars}
+                  clearedBy={Object.fromEntries(
+                    Object.entries(tops).map(([id, v]: [string, any]) => [id, ((v?.top as any[]) || []).map((e: any) => e?.user).filter(Boolean)])
+                  )}
                   onSfx={(n) => sfx(n)}
                 />
               ) : (
