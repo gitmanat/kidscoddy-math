@@ -67,7 +67,24 @@ type StageDraft = ReturnType<typeof newStageDraft>
 const accColor = (a: number | null | undefined) =>
   a == null ? 'bg-gray-100 text-gray-300' : a >= 80 ? 'bg-emerald-100 text-emerald-800' : a >= 60 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
 
-const fmtDate = (v: string | null | undefined) => (v ? new Date(v).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '-')
+const fmtDate = (v: string | null | undefined) =>
+  v ? new Date(v).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '-'
+
+const fmtSec = (ms: number | null | undefined) =>
+  ms == null || !Number.isFinite(Number(ms)) ? '-' : `${(Number(ms) / 1000).toFixed(1)} วิ`
+
+const recordBadge = (type: string | null | undefined) => {
+  if (type === 'both') return { label: '🔥 คะแนน+เวลาใหม่', cls: 'bg-purple-100 text-purple-800' }
+  if (type === 'time') return { label: '⚡ เวลาเร็วขึ้น', cls: 'bg-sky-100 text-sky-800' }
+  return { label: '🏆 คะแนนสูงสุดใหม่', cls: 'bg-amber-100 text-amber-800' }
+}
+
+function getLastSaturdayMs(nowMs: number) {
+  const now = new Date(nowMs || Date.now())
+  const day = now.getDay()
+  const diffToSat = day === 6 ? 0 : day + 1
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToSat, 0, 0, 0, 0).getTime()
+}
 
 function buildAdvice(d: any, nowMs: number) {
   const out: { tone: 'red' | 'amber' | 'blue' | 'green'; text: string }[] = []
@@ -90,7 +107,12 @@ function buildAdvice(d: any, nowMs: number) {
     }
   })
   const lastMs = d.summary?.last_played ? new Date(d.summary.last_played).getTime() : 0
-  if (nowMs && lastMs && (nowMs - lastMs) / 86400000 >= 7) out.push({ tone: 'amber', text: `ไม่ได้เล่นเกมมา ${Math.floor((nowMs - lastMs) / 86400000)} วันแล้ว ควรชวนกลับมาฝึก` })
+  if (nowMs && lastMs && (nowMs - lastMs) / 86400000 >= 7) {
+    out.push({ tone: 'amber', text: `ไม่ได้เล่นเกมมา ${Math.floor((nowMs - lastMs) / 86400000)} วันแล้ว ควรชวนกลับมาฝึก` })
+  }
+  if ((d.summary?.week_records ?? 0) > 0) {
+    out.push({ tone: 'green', text: `สัปดาห์นี้ขยันฝึกและทำลายสถิติส่วนตัวได้ถึง ${d.summary.week_records} ครั้ง น่าชื่นชมในวันเสาร์นี้!` })
+  }
   if (topics.every((t) => t.attempts < 5)) out.push({ tone: 'blue', text: 'ข้อมูลยังน้อย (ต่ำกว่า 5 ข้อต่อหัวข้อ) ให้เล่นเพิ่มก่อนสรุปผล' })
   const order = { red: 0, amber: 1, blue: 2, green: 3 }
   return out.sort((a, b) => order[a.tone] - order[b.tone])
@@ -101,7 +123,23 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
   const topics: any[] = d.topics || []
   const byLevel: any[] = d.by_level || []
   const daily: any[] = d.daily || []
+  const mistakes: any[] = d.mistakes || []
+  const personalRecords: any[] = d.personal_records || []
   const maxAns = Math.max(1, ...daily.map((x) => Number(x.answers)))
+
+  const satStartMs = d.saturday_window_start ? new Date(d.saturday_window_start).getTime() : getLastSaturdayMs(nowMs)
+  const satStartLabel = new Date(satStartMs).toLocaleDateString('th-TH', { dateStyle: 'medium' })
+
+  // คำนวณ Learning Gain (ครึ่งหลัง vs ครึ่งแรกของช่วงเวลาที่เลือก)
+  const half = Math.floor(daily.length / 2)
+  const firstHalfAcc = half > 0 ? daily.slice(0, half).reduce((s, x) => s + Number(x.accuracy || 0), 0) / half : null
+  const secondHalfAcc =
+    daily.length - half > 0 ? daily.slice(half).reduce((s, x) => s + Number(x.accuracy || 0), 0) / (daily.length - half) : null
+  const deltaAcc = firstHalfAcc != null && secondHalfAcc != null ? Math.round(secondHalfAcc - firstHalfAcc) : null
+
+  const timeoutMistakes = mistakes.filter((m) => !m.given || String(m.given).trim() === '').length
+  const calcMistakes = Math.max(0, mistakes.length - timeoutMistakes)
+
   const toneCls: Record<string, string> = {
     red: 'bg-rose-50 border-rose-200 text-rose-800',
     amber: 'bg-amber-50 border-amber-200 text-amber-800',
@@ -110,19 +148,120 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
   }
   const toneIcon: Record<string, string> = { red: '🔴', amber: '🟡', blue: '⏱️', green: '🟢' }
 
+  // ด่านที่มีประวัติทำลายสถิติ
+  const stagesWithRecords = personalRecords.filter((st) => Array.isArray(st.records) && st.records.length > 0)
+
   return (
     <div className="space-y-5">
-      <div className="flex items-center gap-4">
-        {d.user && <AvatarDisplay user={d.user} size="md" />}
-        <div>
-          <p className="text-base font-black text-gray-800">{d.user?.display_name}</p>
-          <p className="text-xs font-bold text-gray-500">
-            {d.user?.group_name || 'ทั่วไป'} • Lv.{d.user?.level} • ตอบแล้ว {d.summary?.answers ?? 0} ข้อ • แม่นยำ {d.summary?.accuracy ?? '-'}% • ชนะ {d.summary?.wins ?? 0}/{d.summary?.runs ?? 0} เกม
-          </p>
-          <p className="text-[11px] font-bold text-gray-400">เล่นล่าสุด {fmtDate(d.summary?.last_played)}</p>
+      {/* Header โปรไฟล์ + ตัวชี้วัดพัฒนาการ */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-4">
+          {d.user && <AvatarDisplay user={d.user} size="md" />}
+          <div>
+            <p className="text-base font-black text-gray-800">{d.user?.display_name}</p>
+            <p className="text-xs font-bold text-gray-500">
+              {d.user?.group_name || 'ทั่วไป'} • Lv.{d.user?.level} • ตอบแล้ว {d.summary?.answers ?? 0} ข้อ • แม่นยำ {d.summary?.accuracy ?? '-'}% • ชนะ {d.summary?.wins ?? 0}/{d.summary?.runs ?? 0} เกม
+            </p>
+            <p className="text-[11px] font-bold text-gray-400">เล่นล่าสุด {fmtDate(d.summary?.last_played)}</p>
+          </div>
+        </div>
+        {deltaAcc != null && (
+          <span
+            className={`px-3 py-1.5 rounded-2xl text-xs font-black border ${
+              deltaAcc >= 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-200 text-amber-700'
+            }`}
+          >
+            {deltaAcc >= 0 ? `📈 พัฒนาขึ้น +${deltaAcc}%` : `📉 แม่นยำลดลง ${deltaAcc}%`}
+          </span>
+        )}
+      </div>
+
+      {/* การ์ด KPI พัฒนาการเรียนรู้ */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+        <div className="rounded-2xl bg-indigo-50 py-2.5 px-2">
+          <p className="text-base font-black text-indigo-700">{daily.length} วัน</p>
+          <p className="text-[10px] font-bold text-gray-500">ความสม่ำเสมอ (วันที่ฝึก)</p>
+        </div>
+        <div className="rounded-2xl bg-sky-50 py-2.5 px-2">
+          <p className="text-base font-black text-sky-700">{d.summary?.avg_seconds ?? '-'} วิ</p>
+          <p className="text-[10px] font-bold text-gray-500">ความเร็วเฉลี่ย/ข้อ</p>
+        </div>
+        <div className="rounded-2xl bg-orange-50 py-2.5 px-2">
+          <p className="text-base font-black text-orange-700">x{d.summary?.max_combo ?? 0}</p>
+          <p className="text-[10px] font-bold text-gray-500">คอมโบสูงสุดตลอดกาล</p>
+        </div>
+        <div className="rounded-2xl bg-amber-50 py-2.5 px-2">
+          <p className="text-base font-black text-amber-700">{d.summary?.week_records ?? 0} ครั้ง</p>
+          <p className="text-[10px] font-bold text-gray-500">ทำลายสถิติรอบเสาร์นี้</p>
         </div>
       </div>
 
+      {/* ประวัติทำลายสถิติส่วนตัว 3 ครั้งล่าสุดของแต่ละเกม/ด่าน */}
+      <div className="rounded-2xl bg-gradient-to-br from-amber-50/90 to-purple-50/70 border border-amber-200 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-black text-gray-800">🏅 ประวัติทำลายสถิติส่วนตัว (3 ครั้งล่าสุดของแต่ละด่าน/เกม)</p>
+          <span className="text-[10px] font-extrabold text-amber-900 bg-amber-200/80 px-2.5 py-0.5 rounded-full">
+            รอบแจกรางวัลวันเสาร์เริ่ม {satStartLabel}
+          </span>
+        </div>
+
+        {stagesWithRecords.length === 0 ? (
+          <p className="text-[11px] font-bold text-gray-400">ยังไม่มีประวัติการทำลายสถิติส่วนตัว (จะบันทึกอัตโนมัติเมื่อชนะด่านและทำคะแนนหรือเวลาดีกว่าเดิม)</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {stagesWithRecords.map((st: any) => (
+              <div key={st.stage_id} className="rounded-2xl bg-white border border-purple-100 p-3 space-y-2 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-black text-gray-800">
+                    {st.stage_emoji || '👹'} {st.stage_name}
+                  </p>
+                  <span className="text-[10px] font-extrabold text-purple-600">ล่าสุด {st.records.length}/3 ครั้ง</span>
+                </div>
+                <div className="space-y-1.5">
+                  {st.records.map((rec: any, idx: number) => {
+                    const isThisWeek = rec.broken_at && new Date(rec.broken_at).getTime() >= satStartMs
+                    const badge = recordBadge(rec.record_type)
+                    return (
+                      <div
+                        key={rec.id ?? idx}
+                        className={`rounded-xl px-2.5 py-2 text-[11px] border space-y-1 ${
+                          isThisWeek ? 'bg-amber-50/90 border-amber-300' : 'bg-gray-50 border-gray-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="font-black text-gray-800">
+                            #{idx + 1} • {rec.score} แต้ม • ⏱️ {fmtSec(rec.duration_ms)}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-black shrink-0 ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold text-gray-500">
+                          <span>🗓️ {fmtDate(rec.broken_at)}</span>
+                          <div className="flex items-center gap-1">
+                            {rec.prev_best_score != null && (
+                              <span className="text-emerald-700">
+                                (เดิม {rec.prev_best_score} แต้ม{rec.prev_best_ms != null ? ` / ${fmtSec(rec.prev_best_ms)}` : ''})
+                              </span>
+                            )}
+                            {isThisWeek && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-amber-950 font-black">
+                                🎁 รอบเสาร์นี้
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* สรุปคำแนะนำเชิงการสอน */}
       <div>
         <p className="text-xs font-black text-gray-700 mb-2">🎯 สรุป: ควรเสริมเรื่องอะไร</p>
         {advice.length === 0 ? (
@@ -138,6 +277,7 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         )}
       </div>
 
+      {/* ความเก่งรายหัวข้อ */}
       <div>
         <p className="text-xs font-black text-gray-700 mb-2">📚 ความเก่งรายหัวข้อ (แท่งทึบ = นักเรียน, ขีดดำ = เฉลี่ยห้อง)</p>
         {topics.length === 0 ? (
@@ -160,6 +300,7 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         )}
       </div>
 
+      {/* ตารางหัวข้อ x ระดับความยาก */}
       <div>
         <p className="text-xs font-black text-gray-700 mb-2">🧱 ตารางหัวข้อ x ระดับความยาก (ดูว่าเริ่มสะดุดที่ระดับไหน)</p>
         <div className="overflow-x-auto">
@@ -194,6 +335,7 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         </div>
       </div>
 
+      {/* แนวโน้มรายวัน */}
       <div>
         <p className="text-xs font-black text-gray-700 mb-2">📈 แนวโน้มรายวัน (ความสูง = จำนวนข้อ, สี = ความแม่นยำ)</p>
         {daily.length === 0 ? (
@@ -201,7 +343,7 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         ) : (
           <div className="flex items-end gap-1 h-24 overflow-x-auto">
             {daily.map((x) => (
-              <div key={x.day} className="flex flex-col items-center justify-end h-full" title={`${x.day}: ${x.answers} ข้อ แม่นยำ ${x.accuracy}%`}>
+              <div key={x.day} className="flex flex-col items-center justify-end h-full" title={`${x.day}: ${x.answers} ข้อ แม่นยำ ${x.accuracy}% (${x.avg_seconds ?? '-'} วิ/ข้อ)`}>
                 <div className={`w-4 rounded-t ${x.accuracy >= 80 ? 'bg-emerald-500' : x.accuracy >= 60 ? 'bg-amber-400' : 'bg-rose-500'}`} style={{ height: `${Math.max(6, (Number(x.answers) / maxAns) * 80)}px` }} />
                 <span className="text-[8px] font-bold text-gray-400 mt-0.5">{x.day.slice(8)}</span>
               </div>
@@ -210,6 +352,7 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         )}
       </div>
 
+      {/* ความคืบหน้ารายด่าน */}
       <div>
         <p className="text-xs font-black text-gray-700 mb-2">🏹 ความคืบหน้ารายด่าน</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -218,7 +361,7 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
               {st.emoji} {st.name}:{' '}
               {st.wins > 0 ? (
                 <span className="text-emerald-700">
-                  ชนะ {st.wins}/{st.runs} • ดีสุดผิด {st.best_wrong} ข้อ • {st.best_ms != null ? (st.best_ms / 1000).toFixed(1) + ' วิ' : '-'}
+                  ชนะ {st.wins}/{st.runs} • สูงสุด {st.best_score ?? '-'} แต้ม • ผิดน้อยสุด {st.best_wrong} ข้อ • {fmtSec(st.best_ms)}
                 </span>
               ) : st.runs > 0 ? (
                 <span className="text-rose-600">เล่น {st.runs} ครั้ง ยังไม่ชนะ</span>
@@ -230,13 +373,21 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         </div>
       </div>
 
+      {/* วิเคราะห์ข้อที่ตอบผิดล่าสุด */}
       <div>
-        <p className="text-xs font-black text-gray-700 mb-2">❌ ข้อที่ตอบผิดล่าสุด</p>
-        {(d.mistakes || []).length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <p className="text-xs font-black text-gray-700">❌ ข้อที่ตอบผิดล่าสุด ({mistakes.length} ข้อ)</p>
+          {mistakes.length > 0 && (
+            <span className="text-[10px] font-extrabold text-gray-500">
+              คำนวณพลาด {calcMistakes} ข้อ • ⏰ หมดเวลา {timeoutMistakes} ข้อ
+            </span>
+          )}
+        </div>
+        {mistakes.length === 0 ? (
           <p className="text-[11px] font-bold text-gray-400">ไม่มีข้อที่ผิด 🎉</p>
         ) : (
           <div className="space-y-1">
-            {d.mistakes.map((m: any, i: number) => (
+            {mistakes.map((m: any, i: number) => (
               <div key={i} className="rounded-xl bg-rose-50/60 border border-rose-100 px-3 py-1.5 text-xs font-bold text-gray-700 flex flex-wrap gap-x-3">
                 <span className="text-gray-400">{m.topic} (ระดับ {m.level})</span>
                 <span>{m.question}</span>
@@ -276,13 +427,14 @@ export default function AdminMonsterPage() {
   const [samples, setSamples] = useState<Record<string, any[]>>({})
   const [openTopic, setOpenTopic] = useState('')
 
-  const [statsView, setStatsView] = useState<'class' | 'users'>('class')
+  const [statsView, setStatsView] = useState<'saturday' | 'class' | 'users'>('saturday')
+  const [satGroupFilter, setSatGroupFilter] = useState('ALL')
   const [days, setDays] = useState(30)
   const [userList, setUserList] = useState<any[]>([])
   const [usersLoading, setUsersLoading] = useState(false)
   const [userSearch, setUserSearch] = useState('')
   const [groupFilter, setGroupFilter] = useState('ALL')
-  const [sortKey, setSortKey] = useState<'weak' | 'recent' | 'acc' | 'answers'>('weak')
+  const [sortKey, setSortKey] = useState<'weak' | 'records' | 'recent' | 'acc' | 'answers'>('weak')
   const [detail, setDetail] = useState<any>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [nowMs, setNowMs] = useState(0)
@@ -340,7 +492,10 @@ export default function AdminMonsterPage() {
         xp_full_runs: String(cfg.settings.xp_full_runs),
         xp_decay_percent: String(cfg.settings.xp_decay_percent),
       })
-      if (st?.ok) setStats(st)
+      if (st?.ok) {
+        setStats(st)
+        setNowMs(Date.now())
+      }
       const cs = cfg.settings || {}
       setMp({
         mp_enabled: cs.mp_enabled ?? true,
@@ -454,7 +609,6 @@ export default function AdminMonsterPage() {
           levels[lv][f.key] = raw
         }
       }
-      // กฎเฉพาะหัวข้อ: เลขต่ำสุดต้องน้อยกว่าเลขสูงสุด
       if (t.topic === 'prime' && levels[lv].min_num >= levels[lv].max_num) {
         showToast(`❌ ระดับ ${lv}: เลขต่ำสุดต้องน้อยกว่าเลขสูงสุด`)
         return
@@ -546,6 +700,27 @@ export default function AdminMonsterPage() {
   }
 
   const inputCls = 'w-full px-3 py-2 rounded-xl border border-gray-200 text-sm font-bold outline-none focus:ring-2 focus:ring-purple-400 bg-white'
+  const weeklyRecords: any[] = stats?.weekly_records || []
+  const filteredWeeklyRecords = weeklyRecords.filter(
+    (w) => satGroupFilter === 'ALL' || (w.group_name || 'ทั่วไป') === satGroupFilter
+  )
+  const satStartText = stats?.saturday_window_start
+    ? new Date(stats.saturday_window_start).toLocaleDateString('th-TH', { dateStyle: 'medium' })
+    : new Date(getLastSaturdayMs(nowMs)).toLocaleDateString('th-TH', { dateStyle: 'medium' })
+
+  const copySaturdaySummary = () => {
+    if (filteredWeeklyRecords.length === 0) return
+    const lines = [
+      `🏆 สรุปรายชื่อนักเรียนทำลายสถิติส่วนตัว (รอบวันเสาร์เริ่ม ${satStartText})`,
+      ...filteredWeeklyRecords.map((w, idx) => {
+        const bestRec = w.records?.[0]
+        const extra = bestRec ? ` | ล่าสุด: ${bestRec.stage_emoji || ''}${bestRec.stage_name} ${bestRec.score} แต้ม (${fmtSec(bestRec.duration_ms)})` : ''
+        return `${idx + 1}. ${w.display_name} (${w.group_name || 'ทั่วไป'}) — ทำลายสถิติ ${w.week_records} ครั้ง (${w.distinct_stages} ด่าน)${extra}`
+      }),
+    ]
+    navigator.clipboard?.writeText(lines.join('\n'))
+    showToast('📋 คัดลอกรายชื่อประกาศรางวัลวันเสาร์แล้ว')
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 pb-16">
@@ -918,9 +1093,10 @@ export default function AdminMonsterPage() {
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
+                  ['saturday', '🎁 รางวัลวันเสาร์ (ทำลายสถิติ)'],
                   ['class', '🏫 ภาพรวมห้อง'],
-                  ['users', '👤 รายบุคคล'],
-                ] as ['class' | 'users', string][]
+                  ['users', '👤 รายบุคคล & ประวัติ 3 ครั้งล่าสุด'],
+                ] as ['saturday' | 'class' | 'users', string][]
               ).map(([k, label]) => (
                 <button
                   key={k}
@@ -929,8 +1105,8 @@ export default function AdminMonsterPage() {
                     setStatsView(k)
                     if (k === 'users' && userList.length === 0) loadUsers()
                   }}
-                  className={`px-4 py-2 rounded-xl text-xs font-extrabold border-2 cursor-pointer ${
-                    statsView === k ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-700 border-gray-200'
+                  className={`px-4 py-2 rounded-xl text-xs font-extrabold border-2 cursor-pointer transition ${
+                    statsView === k ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-700 border-gray-200 hover:border-indigo-300'
                   }`}
                 >
                   {label}
@@ -954,27 +1130,132 @@ export default function AdminMonsterPage() {
               )}
             </div>
 
+            {/* มุมมอง 1: รางวัลวันเสาร์ (ผู้ทำลายสถิติส่วนตัวประจำสัปดาห์) */}
+            {statsView === 'saturday' && (
+              <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-black text-gray-800">🏆 นักเรียนที่ทำลายสถิติส่วนตัว (รอบแจกรางวัลวันเสาร์)</h2>
+                    <p className="text-[11px] font-bold text-gray-500">
+                      นับตั้งแต่เสาร์ที่ {satStartText} ถึงปัจจุบัน • บันทึกวัน-เวลา คะแนน และเวลาที่ใช้ทุกครั้งที่ทำลายสถิติเดิมของตัวเอง
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={satGroupFilter}
+                      onChange={(e) => setSatGroupFilter(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-gray-200 text-xs font-bold bg-white cursor-pointer"
+                    >
+                      <option value="ALL">ทุกกลุ่มเรียน ({weeklyRecords.length} คน)</option>
+                      {Array.from(new Set(weeklyRecords.map((w) => w.group_name || 'ทั่วไป'))).sort().map((g) => (
+                        <option key={g as string} value={g as string}>
+                          {g as string}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={copySaturdaySummary}
+                      disabled={filteredWeeklyRecords.length === 0}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white text-xs font-black cursor-pointer"
+                    >
+                      📋 คัดลอกรายชื่อแจกรางวัล
+                    </button>
+                  </div>
+                </div>
+
+                {filteredWeeklyRecords.length === 0 ? (
+                  <div className="rounded-2xl bg-gray-50 border border-gray-100 p-8 text-center space-y-1">
+                    <p className="text-2xl">🌱</p>
+                    <p className="text-sm font-black text-gray-700">ยังไม่มีนักเรียนทำลายสถิติในรอบสัปดาห์นี้</p>
+                    <p className="text-xs font-bold text-gray-400">เมื่อเด็กเล่นชนะและทำคะแนนหรือเวลาดีกว่าเดิม รายชื่อจะขึ้นอัตโนมัติที่นี่</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredWeeklyRecords.map((w: any, idx: number) => (
+                      <div key={w.user_id} className="rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50/60 via-white to-purple-50/40 p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="w-7 h-7 rounded-full bg-amber-400 text-amber-950 font-black text-xs flex items-center justify-center shrink-0">
+                              {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}
+                            </span>
+                            <div>
+                              <p className="text-sm font-black text-gray-800">
+                                {w.display_name}{' '}
+                                <span className="text-[11px] font-bold text-gray-500">({w.group_name || 'ทั่วไป'} • Lv.{w.level})</span>
+                              </p>
+                              <p className="text-[11px] font-bold text-amber-800">
+                                ทำลายสถิติทั้งหมด <span className="font-black">{w.week_records} ครั้ง</span> ใน {w.distinct_stages} ด่าน • ล่าสุด {fmtDate(w.latest_broken_at)}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStatsView('users')
+                              if (userList.length === 0) loadUsers()
+                              openDetail(w.user_id)
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-purple-100 hover:bg-purple-200 text-purple-800 text-[11px] font-black cursor-pointer"
+                          >
+                            ดูประวัติ 3 ครั้งล่าสุดรายด่าน →
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {(w.records || []).slice(0, 6).map((rec: any, rIdx: number) => {
+                            const badge = recordBadge(rec.record_type)
+                            return (
+                              <div key={rec.id ?? rIdx} className="rounded-xl bg-white border border-gray-100 px-3 py-2 text-[11px] space-y-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-black text-gray-800 truncate">
+                                    {rec.stage_emoji || '👹'} {rec.stage_name}
+                                  </span>
+                                  <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-black shrink-0 ${badge.cls}`}>
+                                    {badge.label}
+                                  </span>
+                                </div>
+                                <p className="font-extrabold text-indigo-700">
+                                  🏅 {rec.score} แต้ม • ⏱️ {fmtSec(rec.duration_ms)}
+                                  {rec.prev_best_score != null && (
+                                    <span className="text-[10px] font-bold text-gray-400"> (เดิม {rec.prev_best_score})</span>
+                                  )}
+                                </p>
+                                <p className="text-[10px] font-bold text-gray-500">🗓️ {fmtDate(rec.broken_at)}</p>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* มุมมอง 2: ภาพรวมห้อง */}
             {statsView === 'class' && (
               <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-4">
                 <h2 className="text-sm font-black text-gray-800">📊 ภาพรวมห้อง 30 วันล่าสุด</h2>
                 {stats ? (
                   <>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center">
                       {[
                         ['ผู้เล่น', stats.totals.players],
                         ['เล่นจบ', stats.totals.runs],
                         ['ชนะ', stats.totals.wins],
+                        ['ทำลายสถิติสัปดาห์นี้', stats.totals.records_broken_week ?? 0],
                         ['เหรียญที่แจก', stats.totals.coins],
                         ['XP ที่แจก', stats.totals.xp],
                       ].map(([l, v]) => (
-                        <div key={l as string} className="rounded-2xl bg-purple-50 py-2.5">
+                        <div key={l as string} className="rounded-2xl bg-purple-50 py-2.5 px-1">
                           <p className="text-lg font-black text-purple-700">{v as number}</p>
                           <p className="text-[10px] font-bold text-gray-500">{l}</p>
                         </div>
                       ))}
                     </div>
                     <div>
-                      <p className="text-xs font-black text-gray-700 mb-2">ความแม่นยำรายหัวข้อ</p>
+                      <p className="text-xs font-black text-gray-700 mb-2">ความแม่นยำรายหัวข้อ (เรียงตามจำนวนข้อที่ฝึก)</p>
                       {stats.topics.length === 0 ? (
                         <p className="text-[11px] font-bold text-gray-400">ยังไม่มีข้อมูล</p>
                       ) : (
@@ -1000,6 +1281,7 @@ export default function AdminMonsterPage() {
               </div>
             )}
 
+            {/* มุมมอง 3: วิเคราะห์รายบุคคล */}
             {statsView === 'users' && (
               <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
                 <div className="lg:col-span-2 rounded-3xl bg-white/95 border border-purple-100 p-4 space-y-3">
@@ -1021,6 +1303,7 @@ export default function AdminMonsterPage() {
                   </div>
                   <select value={sortKey} onChange={(e) => setSortKey(e.target.value as any)} className="w-full px-2 py-2 rounded-xl border border-gray-200 text-xs font-bold bg-white cursor-pointer">
                     <option value="weak">เรียง: หัวข้อที่อ่อนที่สุดก่อน (ควรช่วยก่อน)</option>
+                    <option value="records">เรียง: ทำลายสถิติสัปดาห์นี้มากสุดก่อน (แจกรางวัลเสาร์)</option>
                     <option value="acc">เรียง: ความแม่นยำรวมต่ำสุดก่อน</option>
                     <option value="recent">เรียง: เล่นล่าสุดก่อน</option>
                     <option value="answers">เรียง: ตอบมากสุดก่อน</option>
@@ -1033,6 +1316,7 @@ export default function AdminMonsterPage() {
                         .filter((u) => (groupFilter === 'ALL' || (u.group_name || 'ทั่วไป') === groupFilter) && (!userSearch.trim() || String(u.display_name || '').toLowerCase().includes(userSearch.trim().toLowerCase())))
                         .sort((a, b) => {
                           if (sortKey === 'weak') return (a.weakest_acc ?? 999) - (b.weakest_acc ?? 999)
+                          if (sortKey === 'records') return (b.week_records ?? 0) - (a.week_records ?? 0)
                           if (sortKey === 'acc') return (a.accuracy ?? 999) - (b.accuracy ?? 999)
                           if (sortKey === 'answers') return b.answers - a.answers
                           return (b.last_played ? new Date(b.last_played).getTime() : 0) - (a.last_played ? new Date(a.last_played).getTime() : 0)
@@ -1050,7 +1334,14 @@ export default function AdminMonsterPage() {
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <p className="text-sm font-black text-gray-800 truncate">{u.display_name}</p>
-                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${accColor(u.accuracy)}`}>{u.accuracy != null ? `${u.accuracy}%` : 'ยังไม่เล่น'}</span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {(u.week_records ?? 0) > 0 && (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                                      🏅 {u.week_records}
+                                    </span>
+                                  )}
+                                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${accColor(u.accuracy)}`}>{u.accuracy != null ? `${u.accuracy}%` : 'ยังไม่เล่น'}</span>
+                                </div>
                               </div>
                               <p className="text-[11px] font-bold text-gray-500">
                                 {u.group_name || 'ทั่วไป'} • ตอบ {u.answers} ข้อ • ชนะ {u.wins}
@@ -1068,7 +1359,7 @@ export default function AdminMonsterPage() {
                 </div>
 
                 <div className="lg:col-span-3 rounded-3xl bg-white/95 border border-purple-100 p-5">
-                  {!detail && <p className="text-center text-sm font-bold text-gray-400 py-16">เลือกนักเรียนทางซ้ายเพื่อดูการวิเคราะห์รายบุคคล</p>}
+                  {!detail && <p className="text-center text-sm font-bold text-gray-400 py-16">เลือกนักเรียนทางซ้ายเพื่อดูการวิเคราะห์รายบุคคลและสถิติ 3 ครั้งล่าสุด</p>}
                   {detail?.loading && detailLoading && <p className="text-center text-sm font-bold text-gray-400 py-16">⏳ กำลังวิเคราะห์...</p>}
                   {detail && !detail.loading && <UserDetail d={detail} nowMs={nowMs} />}
                 </div>
