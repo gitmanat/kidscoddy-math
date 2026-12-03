@@ -9,7 +9,7 @@ import FriendInviteModal from '@/components/FriendInviteModal'
 import GameInviteBanner from '@/components/GameInviteBanner'
 import { useGameInvites } from '@/lib/kidchat'
 import { CoinIcon } from '@/components/CoinIcon'
-import { PolyAnswerBox, polyStep, Caret, typeDigit, deleteDigit, stripLeadingZeros, InputDirToggle, createMusic, preloadSamples, type Music, MultiRaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type SfxName } from '@/components/MonsterRace'
+import { FractionAnswerBox, MathText, fracDigit, fracNext, fracDel, fracCompose, fracReady, fracCanNext, fracStep, fracNextLabel, fracRule, PolyAnswerBox, polyStep, Caret, typeDigit, deleteDigit, stripLeadingZeros, InputDirToggle, createMusic, preloadSamples, type Music, MultiRaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -359,10 +359,13 @@ export default function MonsterMultiPage() {
   const timePct = room?.seconds ? Math.min(100, (timeLeft / room.seconds) * 100) : 0
   const isPoly = q?.input_type === 'poly_2'
   const isPrimeBool = q?.input_type === 'prime_bool'
+  const isFraction = q?.input_type === 'fraction'
+  const fracForm = q?.answer_form as string | undefined
+  const isFracMath = ['fraction', 'frac_equiv'].includes(q?.topic)
   const allowNeg = Boolean(q?.allow_negative || isPoly)
   // ทิศทางพิมพ์: ซ้าย→ขวา (ปกติ) หรือ ขวา→ซ้าย (เริ่มจากหลักหน่วย) ใช้ไม่ได้กับข้อทศนิยม
-  const useRtl = rtl && !q?.decimals && !isPrimeBool
-  const isChoice = room?.stage?.input_mode === 'choice' && !isPrimeBool && !isPoly
+  const useRtl = rtl && !q?.decimals && !isPrimeBool && !isFraction
+  const isChoice = room?.stage?.input_mode === 'choice' && !isPrimeBool && !isPoly && !isFraction
   const players: any[] = state?.players || []
   const activePlayers = players.filter((p) => !p.left)
   const answeredCount = activePlayers.filter((p) => p.answered).length
@@ -413,6 +416,10 @@ export default function MonsterMultiPage() {
 
   const press = (k: string) => {
     if (phase !== 'question' || answered || isPrimeBool) return
+    if (isFraction) {
+      if (k !== '.') setInput((prev) => fracDigit(prev, k, fracForm))
+      return
+    }
     if (k === '.') {
       if (!q?.decimals) return
       const parts = input.split(' ')
@@ -424,7 +431,11 @@ export default function MonsterMultiPage() {
       setInput((prev) => typeDigit(prev, k, useRtl))
     }
   }
-  const del = () => setInput((v) => deleteDigit(v, useRtl))
+  const del = () => setInput((v) => (isFraction ? fracDel(v, fracForm) : deleteDigit(v, useRtl)))
+  const nextFrac = () => {
+    if (!isFraction) return
+    setInput((prev) => fracNext(prev, fracForm))
+  }
   const toggleDir = () => {
     const v = !rtl
     setRtl(v)
@@ -433,6 +444,7 @@ export default function MonsterMultiPage() {
     } catch {}
   }
   const canSend = () => {
+    if (isFraction) return fracReady(input, fracForm).ok
     const t = input.trim()
     if (!t || t === '-' || t === '0.' || t === '-0.') return false
     if (isPoly) {
@@ -442,7 +454,7 @@ export default function MonsterMultiPage() {
     return true
   }
   const send = () => {
-    if (canSend()) submit(useRtl ? stripLeadingZeros(input) : input)
+    if (canSend()) submit(isFraction ? fracCompose(input, fracForm) : useRtl ? stripLeadingZeros(input) : input)
   }
 
   useEffect(() => {
@@ -456,7 +468,10 @@ export default function MonsterMultiPage() {
       }
       if (/^[0-9]$/.test(e.key)) press(e.key)
       else if (e.key === '-') toggleSignCurrentToken()
-      else if ((e.key === ' ' || e.key === 'Tab') && isPoly) {
+      else if ((e.key === '/' || e.key === ' ' || e.key === 'Tab') && isFraction) {
+        e.preventDefault()
+        nextFrac()
+      } else if ((e.key === ' ' || e.key === 'Tab') && isPoly) {
         e.preventDefault()
         addSpaceToken()
       } else if (e.key === '.' || e.key === ',') press('.')
@@ -904,7 +919,7 @@ export default function MonsterMultiPage() {
                   {(() => {
                     const ans = last.answer === 'YES' ? 'เป็นจำนวนเฉพาะ' : last.answer === 'NO' ? 'ไม่ใช่จำนวนเฉพาะ' : String(last.answer)
                     const t = String(last.text)
-                    return t.includes('?') ? t.replace('?', ans) : `${t} → ${ans}`
+                    return <MathText text={t.includes('?') ? t.replace('?', ans) : `${t} → ${ans}`} />
                   })()}
                 </p>
                 {last.explain && <p className="text-[10px] font-bold text-amber-800">💡 {last.explain}</p>}
@@ -913,7 +928,8 @@ export default function MonsterMultiPage() {
             <p key={secsToStart} className="text-2xl font-black text-purple-700" style={{ animation: 'mm-pop .4s ease-out' }}>{secsToStart > 0 ? secsToStart : 'ลุย!'}</p>
           </div>
         )}
-        {phase === 'question' && q && <p className="text-xl sm:text-3xl font-black text-gray-800 tracking-wide break-words">{q.text}</p>}
+        {phase === 'question' && q && <p className="text-xl sm:text-3xl font-black text-gray-800 tracking-wide break-words">{isFracMath ? <MathText text={String(q.text)} /> : q.text}</p>}
+        {phase === 'question' && q && isFraction && <p className="mt-0.5 text-[10px] font-extrabold text-indigo-600">{fracRule(fracForm)}</p>}
         {phase === 'question' && !q && <p className="text-xs font-bold text-gray-400">⏳ กำลังโหลดโจทย์...</p>}
         {phase === 'closing' && <p className="text-xs font-black text-gray-500">⏳ กำลังสรุปผลข้อนี้...</p>}
         {phase === 'finished' && <p className="text-sm font-black text-indigo-700" style={{ animation: 'mm-pop .4s ease-out' }}>🏁 เข้าเส้นชัยแล้ว! กำลังสรุปผล...</p>}
@@ -960,8 +976,10 @@ export default function MonsterMultiPage() {
           ) : (
             <>
               <div className="relative rounded-xl bg-white border-2 border-purple-300 px-3 py-1.5 text-center min-h-[2.75rem] flex items-center justify-center">
-                {!q?.decimals && <InputDirToggle rtl={rtl} onToggle={toggleDir} />}
-                {isPoly ? (
+                {!q?.decimals && !isFraction && <InputDirToggle rtl={rtl} onToggle={toggleDir} />}
+                {isFraction ? (
+                  <FractionAnswerBox input={input} form={fracForm} compact />
+                ) : isPoly ? (
                   <PolyAnswerBox input={input} compact rtl={useRtl} />
                 ) : (
                   <span className="text-2xl font-black text-purple-700 tracking-widest">
@@ -1011,7 +1029,17 @@ export default function MonsterMultiPage() {
                   0
                 </button>
 
-                {isPoly ? (
+                {isFraction ? (
+                  <button
+                    type="button"
+                    disabled={!fracCanNext(input, fracForm)}
+                    onClick={nextFrac}
+                    style={fracStep(input, fracForm) === 'next' ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
+                    className="h-11 rounded-xl bg-indigo-100 border-2 border-indigo-300 active:scale-95 disabled:opacity-40 text-xs font-black text-indigo-800 cursor-pointer"
+                  >
+                    {fracNextLabel(input, fracForm)}
+                  </button>
+                ) : isPoly ? (
                   <button
                     type="button"
                     disabled={!input.trim() || input.trim().split(/\s+/).length >= 2}
@@ -1042,12 +1070,12 @@ export default function MonsterMultiPage() {
                   </button>
                 )}
 
-                {isPoly && (
+                {(isPoly || isFraction) && (
                   <button
                     type="button"
                     disabled={!canSend()}
                     onClick={send}
-                    style={polyStep(input) === 'b_filled' ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
+                    style={(isFraction ? fracStep(input, fracForm) === 'send' : polyStep(input) === 'b_filled') ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
                     className={`${allowNeg ? 'col-span-2' : 'col-span-3'} h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 active:scale-95 disabled:opacity-40 text-white text-sm font-black shadow-sm transition cursor-pointer`}
                   >
                     ✓ ส่งคำตอบ

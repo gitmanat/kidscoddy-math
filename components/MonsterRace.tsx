@@ -696,6 +696,194 @@ export function PolyAnswerBox({ input, compact = false, rtl = false }: { input: 
   )
 }
 
+/* ───────────────────────── เศษส่วน / จำนวนคละ ───────────────────────── */
+
+/**
+ * คำตอบเศษส่วนเก็บเป็นข้อความ "จำนวนเต็ม|เศษ|ส่วน" (คั่นด้วย |) เช่น "2|1|3" = 2 1/3 · "|5|6" = 5/6 · "4" = 4
+ * ปุ่ม "ถัดไป" เพิ่ม | เพื่อย้ายช่อง · ส่งขึ้นเซิร์ฟเวอร์เป็น "2 1/3" / "5/6" / "4" ผ่าน fracCompose()
+ */
+export function fracState(input: string, form?: string) {
+  const raw = form === 'improper' && input === '' ? '|' : input
+  const t = raw.split('|')
+  return { raw, w: t[0] ?? '', n: t[1] ?? '', d: t[2] ?? '', count: t.length, active: Math.min(2, t.length - 1) as 0 | 1 | 2 }
+}
+
+export function fracDigit(input: string, k: string, form?: string): string {
+  const base = form === 'improper' && input === '' ? '|' : input
+  const t = base.split('|')
+  const i = t.length - 1
+  const cur = t[i]
+  if (cur.length >= 3) return input
+  t[i] = cur === '0' ? k : cur + k
+  return t.join('|')
+}
+
+export function fracCanNext(input: string, form?: string): boolean {
+  const { count, n } = fracState(input, form)
+  if (count >= 3) return false
+  if (count === 2 && n === '') return false
+  return true
+}
+
+export function fracNext(input: string, form?: string): string {
+  return fracCanNext(input, form) ? fracState(input, form).raw + '|' : input
+}
+
+export function fracDel(input: string, form?: string): string {
+  if (form === 'improper' && input === '|') return ''
+  const t = input.split('|')
+  const i = t.length - 1
+  if (t[i] !== '') {
+    t[i] = t[i].slice(0, -1)
+    return t.join('|')
+  }
+  if (t.length > 1) {
+    t.pop()
+    return t.join('|')
+  }
+  return ''
+}
+
+export function fracCompose(input: string, form?: string): string {
+  const { w, n, d } = fracState(input, form)
+  const norm = (s: string) => String(parseInt(s || '0', 10))
+  if (n === '' && d === '') return w === '' ? '' : norm(w)
+  return `${w !== '' ? norm(w) + ' ' : ''}${norm(n)}/${norm(d)}`
+}
+
+export function fracReady(input: string, form?: string): { ok: boolean; msg?: string } {
+  const { w, n, d } = fracState(input, form)
+  if (form === 'improper') {
+    if (n === '') return { ok: false }
+    if (d === '') return { ok: false, msg: 'ใส่ตัวส่วน (เลขล่าง) ด้วย' }
+    if (parseInt(d, 10) === 0) return { ok: false, msg: 'ตัวส่วนเป็น 0 ไม่ได้' }
+    return { ok: true }
+  }
+  if (n === '' && d === '') return { ok: w !== '' }
+  if (n === '') return { ok: false, msg: 'ใส่ตัวเศษ (เลขบน) ด้วย' }
+  if (d === '') return { ok: false, msg: 'ใส่ตัวส่วน (เลขล่าง) ด้วย' }
+  if (parseInt(d, 10) === 0) return { ok: false, msg: 'ตัวส่วนเป็น 0 ไม่ได้' }
+  return { ok: true }
+}
+
+/** ปุ่มไหนควรเต้นเรียกให้กดต่อ */
+export function fracStep(input: string, form?: string): 'next' | 'send' | 'none' {
+  const { w, n, d, active, count } = fracState(input, form)
+  if (active === 2 && d !== '' && fracReady(input, form).ok) return 'send'
+  if (active === 1 && n !== '') return 'next'
+  if (active === 0 && w !== '' && count === 1 && form === 'mixed') return 'next'
+  return 'none'
+}
+
+export function fracNextLabel(input: string, form?: string): string {
+  const { w, active } = fracState(input, form)
+  return active === 0 && w === '' ? 'ข้าม ▶' : 'ถัดไป ▶'
+}
+
+export function fracRule(form?: string): string {
+  if (form === 'improper') return 'ตอบเป็นเศษเกิน (เศษส่วนอย่างต่ำ) เช่น 7/3'
+  if (form === 'mixed') return 'ตอบเป็นจำนวนคละ ส่วนที่เป็นเศษส่วนต้องเป็นอย่างต่ำ เช่น 2 1/3'
+  return 'ตอบเป็นเศษส่วนอย่างต่ำ ถ้ามากกว่า 1 ให้ตอบเป็นจำนวนคละ'
+}
+
+/** ช่องกรอกเศษส่วน/จำนวนคละ: [จำนวนเต็ม] [เศษ/ส่วน ซ้อนกัน] ช่องที่กำลังพิมพ์ไฮไลต์ + เคอร์เซอร์กะพริบ */
+export function FractionAnswerBox({ input, form, compact = false }: { input: string; form?: string; compact?: boolean }) {
+  const s = fracState(input, form)
+  const ready = fracReady(input, form)
+  const showWhole = form !== 'improper'
+
+  const box = (val: string, isActive: boolean, minW: string) => (
+    <span
+      className={`inline-flex items-center justify-center rounded-xl border-2 font-black transition-all duration-150 ${minW} ${
+        compact ? 'h-8 px-1.5 text-xl' : 'h-11 px-2 text-3xl'
+      } ${
+        isActive
+          ? 'border-purple-500 bg-white ring-4 ring-purple-200 scale-105 shadow'
+          : val
+            ? 'border-transparent bg-emerald-100 text-gray-800'
+            : 'border-dashed border-gray-300 bg-gray-50'
+      }`}
+    >
+      <span className="text-gray-800">{val}</span>
+      {isActive ? <Caret /> : !val && <span className="text-gray-300">?</span>}
+    </span>
+  )
+  const label = (txt: string, extra = '') => (
+    <span className={`font-black text-gray-400 whitespace-nowrap leading-none ${compact ? 'text-[8px]' : 'text-[10px]'} ${extra}`}>{txt}</span>
+  )
+
+  let hint = ''
+  let tone = 'text-purple-700'
+  let point = false
+  if (s.active === 0) hint = 'จำนวนเต็ม (ถ้ามี) • ไม่มี? กด “ข้าม”'
+  else if (s.active === 1) {
+    hint = s.n === '' ? 'ตัวเศษ (เลขบน)' : 'กด “ถัดไป” ไปตัวส่วน'
+    point = s.n !== ''
+    tone = s.n === '' ? 'text-purple-700' : 'text-indigo-700'
+  } else {
+    hint = s.d === '' ? 'ตัวส่วน (เลขล่าง)' : ready.ok ? 'พร้อมแล้ว! กด “ส่งคำตอบ”' : ready.msg || ''
+    point = s.d !== '' && ready.ok
+    tone = s.d !== '' && ready.ok ? 'text-emerald-700' : s.d !== '' ? 'text-rose-600' : 'text-purple-700'
+  }
+  if (s.active === 0 && s.w !== '') {
+    hint = form === 'mixed' ? 'กด “ถัดไป” ไปตัวเศษ' : 'ตอบเป็นจำนวนเต็ม กด “ส่ง” ได้เลย หรือกด “ถัดไป” เพื่อใส่เศษส่วน'
+    tone = 'text-indigo-700'
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-1.5">
+      <div className={`flex items-center ${compact ? 'gap-2 pt-3' : 'gap-3 pt-4'}`}>
+        {showWhole && (
+          <div className="flex flex-col items-center gap-0.5">
+            {label('จำนวนเต็ม')}
+            {box(s.w, s.active === 0, compact ? 'min-w-[2.2rem]' : 'min-w-[3rem]')}
+          </div>
+        )}
+        <div className="flex flex-col items-center gap-0.5">
+          {label('เศษ')}
+          {box(s.n, s.active === 1, compact ? 'min-w-[2.6rem]' : 'min-w-[3.4rem]')}
+          <span className={`block w-full rounded bg-gray-700 ${compact ? 'h-[3px]' : 'h-1'}`} />
+          {box(s.d, s.active === 2, compact ? 'min-w-[2.6rem]' : 'min-w-[3.4rem]')}
+          {label('ส่วน')}
+        </div>
+      </div>
+      <p className={`font-black inline-flex items-center gap-1 ${tone} ${compact ? 'text-[10px]' : 'text-xs'}`}>
+        {point && <span aria-hidden="true" style={{ animation: 'mr-point .7s ease-in-out infinite' }}>👉</span>}
+        {hint}
+      </p>
+    </div>
+  )
+}
+
+function FracGlyph({ w, n, d }: { w?: string; n: string; d: string }) {
+  return (
+    <span className="inline-flex items-center align-middle mx-1 gap-1">
+      {w && <span>{w}</span>}
+      <span className="inline-flex flex-col items-center leading-none">
+        <span className="px-0.5 pb-0.5">{n}</span>
+        <span className="self-stretch rounded border-t-[3px] border-current" />
+        <span className="px-0.5 pt-0.5">{d}</span>
+      </span>
+    </span>
+  )
+}
+
+/** แสดงเศษส่วนในข้อความเป็นแบบซ้อน (เศษบนส่วนล่าง) และจำนวนคละเป็นเลขเต็ม + เศษส่วน เช่น "2 1/3 + 1/2" */
+export function MathText({ text, className = '' }: { text: string; className?: string }) {
+  const parts: ReactNode[] = []
+  const re = /(?:(\d+) )?(\d+|\?)\/(\d+|\?)/g
+  let last = 0
+  let i = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index))
+    parts.push(<FracGlyph key={i++} w={m[1]} n={m[2]} d={m[3]} />)
+    last = m.index + m[0].length
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return <span className={className}>{parts}</span>
+}
+
 /* ───────────────────────── Result helpers ───────────────────────── */
 
 export function ResultConfetti({ active = true, count = 40 }: { active?: boolean; count?: number }) {

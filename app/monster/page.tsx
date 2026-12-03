@@ -6,7 +6,7 @@ import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
 import AdventureMap from '@/components/AdventureMap'
-import { PolyAnswerBox, polyStep, Caret, typeDigit, deleteDigit, stripLeadingZeros, InputDirToggle, createMusic, preloadSamples, type Music, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
+import { FractionAnswerBox, MathText, fracDigit, fracNext, fracDel, fracCompose, fracReady, fracCanNext, fracStep, fracNextLabel, fracRule, PolyAnswerBox, polyStep, Caret, typeDigit, deleteDigit, stripLeadingZeros, InputDirToggle, createMusic, preloadSamples, type Music, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -398,9 +398,12 @@ export default function MonsterPage() {
 
   const isPoly = question?.input_type === 'poly_2'
   const isPrimeBool = question?.input_type === 'prime_bool'
+  const isFraction = question?.input_type === 'fraction'
+  const fracForm = question?.answer_form as string | undefined
+  const isFracMath = ['fraction', 'frac_equiv'].includes(question?.topic)
   const allowNeg = Boolean(question?.allow_negative || isPoly)
   // ทิศทางพิมพ์: ซ้าย→ขวา (ปกติ) หรือ ขวา→ซ้าย (เริ่มจากหลักหน่วย) ใช้ไม่ได้กับข้อทศนิยม
-  const useRtl = rtl && !question?.decimals && !isPrimeBool
+  const useRtl = rtl && !question?.decimals && !isPrimeBool && !isFraction
 
   const toggleSignCurrentToken = () => {
     if (busy || !question || !allowNeg) return
@@ -425,6 +428,10 @@ export default function MonsterPage() {
 
   const press = (k: string) => {
     if (busy || !question || isPrimeBool) return
+    if (isFraction) {
+      if (k !== '.') setInput((prev) => fracDigit(prev, k, fracForm))
+      return
+    }
     if (k === '.') {
       if (!question.decimals) return
       const parts = input.split(' ')
@@ -438,7 +445,11 @@ export default function MonsterPage() {
     vibrate(8)
   }
 
-  const del = () => setInput((v) => deleteDigit(v, useRtl))
+  const del = () => setInput((v) => (isFraction ? fracDel(v, fracForm) : deleteDigit(v, useRtl)))
+  const nextFrac = () => {
+    if (!isFraction) return
+    setInput((prev) => fracNext(prev, fracForm))
+  }
   const toggleDir = () => {
     const v = !rtl
     setRtl(v)
@@ -447,6 +458,7 @@ export default function MonsterPage() {
     } catch {}
   }
   const canSend = () => {
+    if (isFraction) return fracReady(input, fracForm).ok
     const t = input.trim()
     if (!t || t === '-' || t === '0.' || t === '-0.') return false
     if (isPoly) {
@@ -456,21 +468,24 @@ export default function MonsterPage() {
     return true
   }
   const send = () => {
-    if (canSend()) submit(useRtl ? stripLeadingZeros(input) : input)
+    if (canSend()) submit(isFraction ? fracCompose(input, fracForm) : useRtl ? stripLeadingZeros(input) : input)
   }
 
   useEffect(() => {
     if (view !== 'battle' || !question || busy) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (stage?.input_mode === 'choice' && !isPrimeBool && !isPoly) {
+      if (stage?.input_mode === 'choice' && !isPrimeBool && !isPoly && !isFraction) {
         const i = Number(e.key)
         if (i >= 1 && question.choices && i <= question.choices.length) submit(question.choices[i - 1])
         return
       }
       if (/^[0-9]$/.test(e.key)) press(e.key)
       else if (e.key === '-') toggleSignCurrentToken()
-      else if ((e.key === ' ' || e.key === 'Tab') && isPoly) {
+      else if ((e.key === '/' || e.key === ' ' || e.key === 'Tab') && isFraction) {
+        e.preventDefault()
+        nextFrac()
+      } else if ((e.key === ' ' || e.key === 'Tab') && isPoly) {
         e.preventDefault()
         addSpaceToken()
       } else if (e.key === '.' || e.key === ',') press('.')
@@ -1106,7 +1121,7 @@ export default function MonsterPage() {
   const timePct = stage ? Math.max(0, Math.min(100, (timeLeft / stage.seconds) * 100)) : 0
   const lowTime = timePct < 25
   const dangerLevel = Math.max(0, Math.min(1, (30 - timePct) / 30))
-  const isChoice = stage?.input_mode === 'choice' && !isPrimeBool && !isPoly
+  const isChoice = stage?.input_mode === 'choice' && !isPrimeBool && !isPoly && !isFraction
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
   const polyParts = input.split(' ')
 
@@ -1180,7 +1195,8 @@ export default function MonsterPage() {
 
       {/* โจทย์ */}
       <div className="mx-3 mt-2.5 rounded-3xl bg-white shadow-lg border-2 border-purple-200 px-4 py-3.5 text-center">
-        <p className="text-2xl sm:text-4xl font-black text-gray-800 tracking-wide break-words">{question?.text}</p>
+        <p className="text-2xl sm:text-4xl font-black text-gray-800 tracking-wide break-words">{isFracMath ? <MathText text={question?.text || ''} /> : question?.text}</p>
+        {isFraction && <p className="mt-1 text-xs font-extrabold text-indigo-600">{fracRule(fracForm)}</p>}
         {isPoly && (
           <p className="mt-1 text-xs font-extrabold text-indigo-600">
             พิมพ์เลข 2 ตัวคั่นด้วยช่องว่าง เช่น <span className="underline">3 -2</span> เพื่อได้ (x + 3)(x - 2)
@@ -1193,7 +1209,7 @@ export default function MonsterPage() {
                 ? feedback.crit
                   ? '💥 ถูกต้อง! พุ่งแรงมาก!'
                   : '✅ ถูกต้อง! วิ่งพุ่งไปข้างหน้า!'
-                : `${feedback.timeout ? '⏰ หมดเวลา' : '❌ ยังไม่ถูก'} เฉลย: ${feedback.correctAnswer}`}
+                : <>{feedback.timeout ? '⏰ หมดเวลา' : '❌ ยังไม่ถูก'} เฉลย: {isFracMath ? <MathText text={String(feedback.correctAnswer)} /> : feedback.correctAnswer}</>}
             </p>
             {!feedback.correct && feedback.explain && (
               <p className="text-xs font-bold text-amber-800 bg-amber-50 rounded-xl px-2.5 py-1 inline-block">
@@ -1243,8 +1259,10 @@ export default function MonsterPage() {
         ) : (
           <>
             <div className="relative rounded-2xl bg-white border-2 border-purple-300 px-4 py-2.5 text-center min-h-[3.5rem] flex flex-col items-center justify-center">
-              {!question?.decimals && <InputDirToggle rtl={rtl} onToggle={toggleDir} />}
-              {isPoly ? (
+              {!question?.decimals && !isFraction && <InputDirToggle rtl={rtl} onToggle={toggleDir} />}
+              {isFraction ? (
+                <FractionAnswerBox input={input} form={fracForm} />
+              ) : isPoly ? (
                 <PolyAnswerBox input={input} rtl={useRtl} />
               ) : (
                 <span className="text-3xl font-black text-purple-700 tracking-widest">
@@ -1298,7 +1316,17 @@ export default function MonsterPage() {
                 0
               </button>
 
-              {isPoly ? (
+              {isFraction ? (
+                <button
+                  type="button"
+                  disabled={busy || !fracCanNext(input, fracForm)}
+                  onClick={nextFrac}
+                  style={fracStep(input, fracForm) === 'next' ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
+                  className="h-13 sm:h-14 rounded-2xl bg-indigo-100 border-2 border-indigo-300 active:scale-95 disabled:opacity-40 text-sm font-black text-indigo-800 cursor-pointer"
+                >
+                  {fracNextLabel(input, fracForm)}
+                </button>
+              ) : isPoly ? (
                 <button
                   type="button"
                   disabled={busy || !input.trim() || input.trim().split(/\s+/).length >= 2}
@@ -1330,12 +1358,12 @@ export default function MonsterPage() {
                 </button>
               )}
 
-              {isPoly && (
+              {(isPoly || isFraction) && (
                 <button
                   type="button"
                   disabled={busy || !canSend()}
                   onClick={send}
-                  style={polyStep(input) === 'b_filled' ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
+                  style={(isFraction ? fracStep(input, fracForm) === 'send' : polyStep(input) === 'b_filled') ? { animation: 'mr-nudge 1s ease-in-out infinite' } : undefined}
                   className={`${allowNeg ? 'col-span-2' : 'col-span-3'} h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 active:scale-95 disabled:opacity-40 text-white text-base font-black shadow-md transition cursor-pointer`}
                 >
                   ✓ ส่งคำตอบ

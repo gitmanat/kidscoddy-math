@@ -384,7 +384,7 @@ export default function AdminMonsterPage() {
   const patchStage = (idx: number, patch: Partial<StageDraft>) =>
     setStageDrafts((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)))
 
-  const applyPresetWeights = (idx: number, preset: 'add_only' | 'add_sub' | 'mul_div' | 'all_basic' | 'prime_only' | 'poly_only') => {
+  const applyPresetWeights = (idx: number, preset: 'add_only' | 'add_sub' | 'mul_div' | 'all_basic' | 'prime_only' | 'poly_only' | 'fraction_only') => {
     const map: Record<string, string> = {}
     topics.forEach((t) => {
       if (preset === 'add_only') map[t.topic] = t.topic === 'add' ? '10' : '0'
@@ -393,6 +393,7 @@ export default function AdminMonsterPage() {
       else if (preset === 'all_basic') map[t.topic] = ['add', 'sub', 'mul', 'div'].includes(t.topic) ? '5' : '0'
       else if (preset === 'prime_only') map[t.topic] = t.topic === 'prime' ? '10' : '0'
       else if (preset === 'poly_only') map[t.topic] = t.topic === 'poly_factor' ? '10' : '0'
+      else if (preset === 'fraction_only') map[t.topic] = t.topic === 'fraction' ? '10' : '0'
     })
     patchStage(idx, { weights: map })
   }
@@ -657,6 +658,7 @@ export default function AdminMonsterPage() {
                           ['all_basic', 'ผสม 4 เครื่องหมาย'],
                           ['prime_only', 'เฉพาะจำนวนเฉพาะ'],
                           ['poly_only', 'เฉพาะแยกตัวประกอบ'],
+                          ['fraction_only', 'เฉพาะเศษส่วนและจำนวนคละ'],
                         ] as [any, string][]
                       ).map(([pKey, pLabel]) => (
                         <button
