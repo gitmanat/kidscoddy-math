@@ -42,6 +42,7 @@ export default function AdminExercisesPage() {
   const [newTitle, setNewTitle] = useState('')
   const [newDesc, setNewDesc] = useState('')
   const [newTargetGroup, setNewTargetGroup] = useState('ป.4')
+  const [newIsOptional, setNewIsOptional] = useState(false) // 🎈 ชุดทางเลือก (ไม่ใช่การบ้านบังคับ)
   const [newTargetDate, setNewTargetDate] = useState('') // วันของการบ้าน (ค่าเริ่มต้น = วันนี้ ตั้งใน useEffect ด้านล่าง)
   const today = useTodayStr()
   useEffect(() => {
@@ -99,6 +100,8 @@ export default function AdminExercisesPage() {
           description: newDesc.trim(),
           target_group: newTargetGroup.trim(),
           target_date: newTargetDate || todayLocalStr(),
+          // ส่งเฉพาะตอนเลือกทางเลือก — ถ้ายังไม่ได้รัน SQL เพิ่มคอลัมน์ is_optional การสร้างชุดปกติจะไม่พัง
+          ...(newIsOptional ? { is_optional: true } : {}),
         })
         .select()
         .single()
@@ -107,6 +110,7 @@ export default function AdminExercisesPage() {
 
       setNewTitle('')
       setNewDesc('')
+      setNewIsOptional(false)
       fetchProblemSets()
 
       // พาไปหน้าจัดการข้อสอบย่อยในชุดที่เพิ่งสร้างทันที
@@ -138,6 +142,16 @@ export default function AdminExercisesPage() {
       return
     }
     setProblemSets((prev) => prev.map((s) => (s.id === setId ? { ...s, target_date: newDate } : s)))
+  }
+
+  // 🎈 ตั้ง/ยกเลิกชุดทางเลือก (ไม่นับเป็นการบ้านบังคับ / งานค้าง) — ต้องมีคอลัมน์ problem_sets.is_optional
+  const handleToggleOptional = async (setId: string, value: boolean) => {
+    const { error } = await supabase.from('problem_sets').update({ is_optional: value }).eq('id', setId)
+    if (error) {
+      alert(`ตั้งเป็นทางเลือกไม่สำเร็จ: ${error.message}\n(ถ้าเพิ่งเริ่มใช้ ต้องรัน SQL เพิ่มคอลัมน์ is_optional ก่อน)`)
+      return
+    }
+    setProblemSets((prev) => prev.map((s) => (s.id === setId ? { ...s, is_optional: value } : s)))
   }
 
   if (loading) {
@@ -263,6 +277,10 @@ export default function AdminExercisesPage() {
             {/* 📅 วันของการบ้าน: นักเรียนจะเห็นชุดนี้ในวันที่เลือก */}
             <div className="md:col-span-2">
               <AssignDateField value={newTargetDate} onChange={setNewTargetDate} label="📅 วันของการบ้าน" />
+              <label className="mt-2 flex items-center gap-2 text-xs font-extrabold text-teal-800 cursor-pointer">
+                <input type="checkbox" checked={newIsOptional} onChange={(e) => setNewIsOptional(e.target.checked)} className="w-4 h-4 accent-teal-600" />
+                🎈 ชุดทางเลือก (ไม่บังคับ เช่น วิทยาศาสตร์ — ไม่นับเป็นงานค้าง)
+              </label>
             </div>
             <div className="flex items-end md:col-span-1">
               <button
@@ -409,6 +427,7 @@ export default function AdminExercisesPage() {
                             {set.target_group || 'ทั่วไป'}
                           </span>
                           <h3 className="font-black text-gray-800 text-base">{set.title}</h3>
+                          {set.is_optional && <span className="px-2.5 py-0.5 bg-teal-100 text-teal-700 text-[10px] font-extrabold rounded-full">🎈 ทางเลือก</span>}
                         </div>
                         <p className="text-xs text-gray-500">{set.description || 'ไม่มีคำอธิบาย'}</p>
                         <div className="mt-2">
@@ -418,6 +437,10 @@ export default function AdminExercisesPage() {
                             value={day}
                             onChange={(v) => handleChangeSetDate(set.id, v)}
                           />
+                          <label className="mt-1.5 flex items-center gap-2 text-[11px] font-extrabold text-teal-800 cursor-pointer">
+                            <input type="checkbox" checked={!!set.is_optional} onChange={(e) => handleToggleOptional(set.id, e.target.checked)} className="w-4 h-4 accent-teal-600" />
+                            🎈 ชุดทางเลือก (ไม่บังคับ)
+                          </label>
                         </div>
                       </div>
                     </div>

@@ -14,6 +14,7 @@ import { useChatBadge, useClassroomPresence, getTeacherStatus } from '@/lib/chat
 import GameInviteBanner from '@/components/GameInviteBanner'
 import { useGameInvites } from '@/lib/kidchat'
 import AnnouncementPopup from '@/components/AnnouncementPopup'
+import HomeworkMap from '@/components/HomeworkMap'
 
 // =====================================================================
 // 🏯 ฉายาตามเลเวล 1-100 แนวนิยายกำลังภายในจีน (ฝึกบำเพ็ญสู่เซียน)
@@ -473,6 +474,20 @@ export default function StudentDashboard() {
   const [todayStr, setTodayStr] = useState('')
   const [selectedDate, setSelectedDate] = useState('')
   const [viewMode, setViewMode] = useState<'day' | 'backlog'>('day')
+  // 🗺️ รูปแบบการแสดงการบ้าน: map = แผนที่รายสัปดาห์ (ค่าเริ่มต้น) / list = รายการรายวันแบบเดิม
+  const [hwLayout, setHwLayout] = useState<'map' | 'list'>('map')
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem('kc_hw_layout')
+      if (v === 'map' || v === 'list') setHwLayout(v)
+    } catch {}
+  }, [])
+  const changeHwLayout = (v: 'map' | 'list') => {
+    setHwLayout(v)
+    try {
+      localStorage.setItem('kc_hw_layout', v)
+    } catch {}
+  }
   // แจ้งเด็กว่าระบบดึงงานวันอื่นมาให้เอง (เพราะวันนี้ไม่มีการบ้าน)
   const [autoNotice, setAutoNotice] = useState<'backlog' | 'upcoming' | null>(null)
   const autoPickedRef = useRef(false)
@@ -886,11 +901,16 @@ export default function StudentDashboard() {
   }, [problemSets, specialSetIds, searchQuery, selectedGroup])
 
   const dateSummary = useMemo(() => {
-    const map: Record<string, { total: number; perfect: number }> = {}
+    // total/perfect นับเฉพาะ "การบ้านบังคับ" — ชุดที่แอดมินตั้งเป็นทางเลือก (is_optional) นับแยกใน optional
+    const map: Record<string, { total: number; perfect: number; optional: number }> = {}
     baseSets.forEach((set) => {
       const d = getSetDate(set)
       if (!d) return
-      if (!map[d]) map[d] = { total: 0, perfect: 0 }
+      if (!map[d]) map[d] = { total: 0, perfect: 0, optional: 0 }
+      if (set.is_optional) {
+        map[d].optional += 1
+        return
+      }
       map[d].total += 1
       if (getProgress(completions[set.id] || EMPTY_COMPLETION).isPerfect) map[d].perfect += 1
     })
@@ -899,7 +919,7 @@ export default function StudentDashboard() {
 
   const sortedDates = useMemo(() => Object.keys(dateSummary).sort(), [dateSummary])
   const activeDate = selectedDate || todayStr
-  const daySummary = dateSummary[activeDate] || { total: 0, perfect: 0 }
+  const daySummary = dateSummary[activeDate] || { total: 0, perfect: 0, optional: 0 }
   const prevHomeworkDate = [...sortedDates].reverse().find((d) => d < activeDate)
   const nextHomeworkDate = sortedDates.find((d) => d > activeDate)
 
@@ -907,7 +927,7 @@ export default function StudentDashboard() {
     if (!todayStr) return []
     return baseSets.filter((set) => {
       const d = getSetDate(set)
-      return d && d < todayStr && !getProgress(completions[set.id] || EMPTY_COMPLETION).isPerfect
+      return !set.is_optional && d && d < todayStr && !getProgress(completions[set.id] || EMPTY_COMPLETION).isPerfect
     })
   }, [baseSets, completions, todayStr])
   const backlogDayCount = useMemo(
@@ -923,6 +943,30 @@ export default function StudentDashboard() {
       return
     }
     setProblemSets((prev) => prev.map((s) => (s.id === setId ? { ...s, target_date: newDate } : s)))
+  }
+
+  // แอดมินตั้ง/ยกเลิก "ชุดทางเลือก" (ไม่ใช่การบ้านบังคับ เช่น วิทยาศาสตร์) — ต้องมีคอลัมน์ problem_sets.is_optional
+  const handleToggleOptional = async (setId: string, value: boolean) => {
+    const { error } = await supabase.from('problem_sets').update({ is_optional: value }).eq('id', setId)
+    if (error) {
+      alert(`ตั้งเป็นทางเลือกไม่สำเร็จ: ${error.message}\n(ถ้าเพิ่งเริ่มใช้ ต้องรัน SQL เพิ่มคอลัมน์ is_optional ก่อน)`)
+      return
+    }
+    setProblemSets((prev) => prev.map((s) => (s.id === setId ? { ...s, is_optional: value } : s)))
+  }
+
+  // แอดมินตั้งหัวข้อสัปดาห์ (ใช้กับแผนที่การบ้าน) — ต้องมีคอลัมน์ problem_sets.week_topic
+  const handleSetWeekTopic = async (setIds: string[], topic: string) => {
+    const { error } = await supabase
+      .from('problem_sets')
+      .update({ week_topic: topic || null })
+      .in('id', setIds)
+    if (error) {
+      alert(`บันทึกหัวข้อไม่สำเร็จ: ${error.message}\n(ถ้าเพิ่งเริ่มใช้ ต้องรัน SQL เพิ่มคอลัมน์ week_topic ก่อน)`)
+      return false
+    }
+    setProblemSets((prev) => prev.map((s) => (setIds.includes(s.id) ? { ...s, week_topic: topic || null } : s)))
+    return true
   }
 
   const goToDate = (d: string) => {
@@ -959,7 +1003,7 @@ export default function StudentDashboard() {
       list = baseSets.filter((set) => {
         if (getSetDate(set) !== activeDate) return false
         const { isPerfect } = getProgress(completions[set.id] || EMPTY_COMPLETION)
-        if (statusTab === 'todo') return !isPerfect
+        if (statusTab === 'todo') return !isPerfect && !set.is_optional
         if (statusTab === 'perfect') return isPerfect
         return true
       })
@@ -996,6 +1040,94 @@ export default function StudentDashboard() {
   const currentLevel = student?.level || 1
   const xpInThisLevel = currentXP % 50
   const xpPercentage = (xpInThisLevel / 50) * 100
+
+  // การ์ดชุดโจทย์ (ใช้ทั้งในมุมมองรายการ และในแผ่นรายละเอียดด่านของแผนที่)
+  const renderSetCard = (set: any) => {
+                const comp = completions[set.id] || EMPTY_COMPLETION
+                const { isPerfect, isInProgress } = getProgress(comp)
+
+                return (
+                  <div
+                    key={set.id}
+                    className={`p-6 md:p-8 rounded-3xl border transition-all duration-200 flex flex-col justify-between group relative overflow-hidden ${
+                      isPerfect
+                        ? 'bg-gradient-to-br from-emerald-50 via-white to-teal-50 border-2 border-emerald-300 shadow-md'
+                        : set.is_optional
+                        ? 'bg-gradient-to-br from-teal-500 via-emerald-500 to-cyan-500 border-transparent shadow-xl shadow-teal-300/60 hover:-translate-y-1 hover:shadow-2xl'
+                        : isInProgress
+                        ? 'bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 border-transparent shadow-xl shadow-orange-300/60 hover:-translate-y-1 hover:shadow-2xl'
+                        : 'bg-gradient-to-br from-indigo-500 via-purple-500 to-fuchsia-500 border-transparent shadow-xl shadow-indigo-300/60 hover:-translate-y-1 hover:shadow-2xl'
+                    }`}
+                  >
+                    <div className="relative z-10">
+                      <div className="flex justify-between items-start mb-3 gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-3.5 py-1 bg-white/90 text-indigo-700 text-xs font-black rounded-full shadow-sm">
+                            {set.target_group || 'ทั่วไป'}
+                          </span>
+                          {set.is_optional && (
+                            <span className="px-3 py-1 bg-white/90 text-teal-700 text-xs font-black rounded-full shadow-sm">🎈 ทางเลือก • ไม่บังคับ</span>
+                          )}
+                        </div>
+
+                        <div className={`flex flex-col items-end px-3.5 py-1.5 rounded-2xl border shrink-0 ${isPerfect ? 'bg-emerald-50 border-emerald-200' : 'bg-white/95 border-white shadow-md'}`}>
+                          <div className={`flex items-center gap-1 font-black text-sm ${isPerfect ? 'text-emerald-700' : 'text-purple-700'}`}>
+                            <span>{isPerfect ? '👑' : '✨'}</span>
+                            <span>{comp.score || 0} / {comp.total} คะแนน</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {(viewMode === 'backlog' || hwLayout === 'map') && getSetDate(set) && (
+                        <span className="inline-block mb-2 px-3 py-1 bg-black/25 text-white text-[11px] font-black rounded-full">
+                          📅 การบ้านวันที่ {formatThaiDate(getSetDate(set), { weekday: 'short', day: 'numeric', month: 'short' })}
+                        </span>
+                      )}
+                      <h3 className={`text-xl md:text-2xl font-black mb-2 ${isPerfect ? 'text-gray-800' : 'text-white'}`}>
+                        {set.title}
+                      </h3>
+                      <p className={`text-sm mb-4 line-clamp-2 ${isPerfect ? 'text-gray-500' : 'text-white/90'}`}>
+                        {set.description || 'ไม่มีคำอธิบาย'}
+                      </p>
+
+                      {isAdmin && (
+                        <div className="mb-4 p-2.5 rounded-2xl bg-white/90">
+                          <AssignDateField
+                            compact
+                            label="📅 วันของการบ้าน"
+                            value={getSetDate(set)}
+                            onChange={(v) => handleChangeSetDate(set.id, v)}
+                          />
+                          <label className="mt-2 flex items-center gap-2 text-xs font-extrabold text-teal-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={!!set.is_optional}
+                              onChange={(e) => handleToggleOptional(set.id, e.target.checked)}
+                              className="w-4 h-4 accent-teal-600"
+                            />
+                            🎈 ตั้งเป็นชุดทางเลือก (ไม่ใช่การบ้านบังคับ ไม่นับเป็นงานค้าง)
+                          </label>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="relative z-10">
+                      <CompletedAvatarsBadge completedUsers={completionsBySet[set.id] || []} />
+                    </div>
+
+                    <button
+                      onClick={() => router.push(`/practice/${set.id}`)}
+                      className={`relative z-10 w-full py-3.5 font-extrabold rounded-2xl shadow-lg transition transform active:scale-95 cursor-pointer text-center ${
+                        isPerfect
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-white hover:bg-indigo-50 text-indigo-700'
+                      }`}
+                    >
+                      {isPerfect ? '🔄 ทบทวนบทเรียน' : set.is_optional ? '🎈 ลองเล่นดู (ไม่บังคับ)' : '🚀 เริ่มลุยภารกิจวันนี้!'}
+                    </button>
+                  </div>
+                )
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 pb-12">
@@ -1376,13 +1508,37 @@ export default function StudentDashboard() {
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
             <div>
               <h2 className="text-xl md:text-2xl font-black text-gray-800">🎯 ภารกิจฝึกฝนคณิตศาสตร์ประจำวัน</h2>
-              <p className="text-sm text-gray-500">ภารกิจของวันนี้ขึ้นให้อัตโนมัติ เลือกดูการบ้านวันอื่นย้อนหลังหรือล่วงหน้าได้ด้านล่าง</p>
+              <p className="text-sm text-gray-500">
+                {hwLayout === 'map'
+                  ? 'การบ้านของแต่ละสัปดาห์เป็นด่านบนแผนที่ มาทำวันไหนก็ได้ แตะด่านเพื่อลุยเลย!'
+                  : 'ภารกิจของวันนี้ขึ้นให้อัตโนมัติ เลือกดูการบ้านวันอื่นย้อนหลังหรือล่วงหน้าได้ด้านล่าง'}
+              </p>
             </div>
-            <span className="text-xs font-bold px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full">
-              {viewMode === 'backlog' ? 'ภารกิจค้างทั้งหมด' : activeDate === todayStr ? 'พบในวันนี้' : 'พบในวันที่เลือก'} {filteredProblemSets.length} ชุด
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex bg-white/90 p-1 rounded-2xl border border-indigo-100 gap-1">
+                {([['map', '🗺️ แผนที่'], ['list', '📋 รายการ']] as const).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => changeHwLayout(k)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
+                      hwLayout === k ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {hwLayout === 'list' && (
+                <span className="text-xs font-bold px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full">
+                  {viewMode === 'backlog' ? 'ภารกิจค้างทั้งหมด' : activeDate === todayStr ? 'พบในวันนี้' : 'พบในวันที่เลือก'} {filteredProblemSets.length} ชุด
+                </span>
+              )}
+            </div>
           </div>
 
+          {hwLayout === 'list' && (
+            <>
           {autoNotice && (
             <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200">
               <span className="text-3xl shrink-0">📭</span>
@@ -1482,6 +1638,7 @@ export default function StudentDashboard() {
                   const isActive = d === activeDate && viewMode === 'day'
                   const isToday = d === todayStr
                   const allDone = !!sum && sum.total > 0 && sum.perfect === sum.total
+                  const onlyOptional = !!sum && sum.total === 0 && sum.optional > 0
 
                   return (
                     <button
@@ -1498,7 +1655,7 @@ export default function StudentDashboard() {
                       <span className="text-[10px] opacity-80">{formatThaiDate(d, { weekday: 'short' })}</span>
                       <span className="text-base font-black leading-tight">{parseDateStr(d).getDate()}</span>
                       <span className="h-4 flex items-center text-[10px]">
-                        {!sum ? <span className="opacity-30">·</span> : allDone ? '✅' : `🔥${sum.total - sum.perfect}`}
+                        {!sum ? <span className="opacity-30">·</span> : onlyOptional ? '🎈' : allDone ? '✅' : `🔥${sum.total - sum.perfect}`}
                       </span>
                     </button>
                   )
@@ -1523,6 +1680,9 @@ export default function StudentDashboard() {
               </span>
               <span className="text-xs font-black text-amber-700">ดูงานค้าง →</span>
             </button>
+          )}
+
+            </>
           )}
 
           <div className="bg-white/95 backdrop-blur-sm p-4 rounded-3xl shadow-sm border border-indigo-100 flex flex-col md:flex-row gap-3 items-center justify-between">
@@ -1551,6 +1711,19 @@ export default function StudentDashboard() {
             </div>
           </div>
 
+          {hwLayout === 'map' ? (
+            <HomeworkMap
+              sets={baseSets}
+              completions={completions}
+              completionsBySet={completionsBySet}
+              student={student}
+              todayStr={todayStr}
+              isAdmin={isAdmin}
+              renderCard={renderSetCard}
+              onSetWeekTopic={handleSetWeekTopic}
+            />
+          ) : (
+            <>
           {viewMode === 'day' && (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap bg-white/90 p-1.5 rounded-2xl border border-indigo-100 shadow-xs gap-1">
@@ -1586,7 +1759,7 @@ export default function StudentDashboard() {
                       : 'text-gray-600 hover:bg-gray-100'
                   }`}
                 >
-                  ทั้งหมด ({daySummary.total})
+                  ทั้งหมด ({daySummary.total + daySummary.optional})
                 </button>
               </div>
             </div>
@@ -1599,77 +1772,10 @@ export default function StudentDashboard() {
             </div>
           ) : (
             <div className="grid gap-6 md:grid-cols-2">
-              {displayedProblemSets.map((set) => {
-                const comp = completions[set.id] || EMPTY_COMPLETION
-                const { isPerfect, isInProgress } = getProgress(comp)
-
-                return (
-                  <div
-                    key={set.id}
-                    className={`p-6 md:p-8 rounded-3xl border transition-all duration-200 flex flex-col justify-between group relative overflow-hidden ${
-                      isPerfect
-                        ? 'bg-gradient-to-br from-emerald-50 via-white to-teal-50 border-2 border-emerald-300 shadow-md'
-                        : isInProgress
-                        ? 'bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 border-transparent shadow-xl shadow-orange-300/60 hover:-translate-y-1 hover:shadow-2xl'
-                        : 'bg-gradient-to-br from-indigo-500 via-purple-500 to-fuchsia-500 border-transparent shadow-xl shadow-indigo-300/60 hover:-translate-y-1 hover:shadow-2xl'
-                    }`}
-                  >
-                    <div className="relative z-10">
-                      <div className="flex justify-between items-start mb-3 gap-2">
-                        <span className="px-3.5 py-1 bg-white/90 text-indigo-700 text-xs font-black rounded-full shadow-sm">
-                          {set.target_group || 'ทั่วไป'}
-                        </span>
-
-                        <div className={`flex flex-col items-end px-3.5 py-1.5 rounded-2xl border shrink-0 ${isPerfect ? 'bg-emerald-50 border-emerald-200' : 'bg-white/95 border-white shadow-md'}`}>
-                          <div className={`flex items-center gap-1 font-black text-sm ${isPerfect ? 'text-emerald-700' : 'text-purple-700'}`}>
-                            <span>{isPerfect ? '👑' : '✨'}</span>
-                            <span>{comp.score || 0} / {comp.total} คะแนน</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {viewMode === 'backlog' && getSetDate(set) && (
-                        <span className="inline-block mb-2 px-3 py-1 bg-black/25 text-white text-[11px] font-black rounded-full">
-                          📅 การบ้านวันที่ {formatThaiDate(getSetDate(set), { weekday: 'short', day: 'numeric', month: 'short' })}
-                        </span>
-                      )}
-                      <h3 className={`text-xl md:text-2xl font-black mb-2 ${isPerfect ? 'text-gray-800' : 'text-white'}`}>
-                        {set.title}
-                      </h3>
-                      <p className={`text-sm mb-4 line-clamp-2 ${isPerfect ? 'text-gray-500' : 'text-white/90'}`}>
-                        {set.description || 'ไม่มีคำอธิบาย'}
-                      </p>
-
-                      {isAdmin && (
-                        <div className="mb-4 p-2.5 rounded-2xl bg-white/90">
-                          <AssignDateField
-                            compact
-                            label="📅 วันของการบ้าน"
-                            value={getSetDate(set)}
-                            onChange={(v) => handleChangeSetDate(set.id, v)}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="relative z-10">
-                      <CompletedAvatarsBadge completedUsers={completionsBySet[set.id] || []} />
-                    </div>
-
-                    <button
-                      onClick={() => router.push(`/practice/${set.id}`)}
-                      className={`relative z-10 w-full py-3.5 font-extrabold rounded-2xl shadow-lg transition transform active:scale-95 cursor-pointer text-center ${
-                        isPerfect
-                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          : 'bg-white hover:bg-indigo-50 text-indigo-700'
-                      }`}
-                    >
-                      {isPerfect ? '🔄 ทบทวนบทเรียน' : '🚀 เริ่มลุยภารกิจวันนี้!'}
-                    </button>
-                  </div>
-                )
-              })}
+              {displayedProblemSets.map((set) => renderSetCard(set))}
             </div>
+          )}
+            </>
           )}
         </div>
 
