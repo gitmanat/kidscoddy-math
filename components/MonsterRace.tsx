@@ -598,8 +598,56 @@ const POLY_HINT: Record<PolyStep, { text: string; tone: string; point?: boolean 
   b_filled: { text: 'พร้อมแล้ว! กด “ส่งคำตอบ”', tone: 'text-emerald-700', point: true },
 }
 
+/** พิมพ์ตัวเลข 1 หลัก: rtl=false เติมต่อท้าย (ซ้าย→ขวา) · rtl=true เติมเข้าทางซ้าย (เริ่มจากหลักหน่วย) */
+export function typeDigit(prev: string, k: string, rtl: boolean): string {
+  const parts = prev.split(' ')
+  const last = parts[parts.length - 1] ?? ''
+  const neg = last.startsWith('-')
+  let d = neg ? last.slice(1) : last
+  if (rtl && !d.includes('.')) d = k + d
+  else d = d === '0' ? k : d + k
+  parts[parts.length - 1] = (neg ? '-' : '') + d
+  return parts.join(' ')
+}
+
+/** ลบ 1 ตัว: rtl=true ลบตัวที่พิมพ์ล่าสุด (ซึ่งอยู่ซ้ายสุดของช่องปัจจุบัน) */
+export function deleteDigit(prev: string, rtl: boolean): string {
+  if (!rtl) return prev.slice(0, -1)
+  const parts = prev.split(' ')
+  const last = parts[parts.length - 1] ?? ''
+  if (last === '') return prev.slice(0, -1)
+  const neg = last.startsWith('-')
+  let d = neg ? last.slice(1) : last
+  if (d.length === 0) {
+    parts[parts.length - 1] = ''
+  } else {
+    d = d.includes('.') ? d.slice(0, -1) : d.slice(1)
+    parts[parts.length - 1] = (neg ? '-' : '') + d
+  }
+  return parts.join(' ')
+}
+
+/** ตัดเลข 0 นำหน้า (เกิดได้ในโหมดพิมพ์จากขวา เช่น 5 แล้ว 0 -> "05") ก่อนส่งคำตอบ */
+export function stripLeadingZeros(s: string): string {
+  return s.replace(/(^|\s)(-?)0+(?=\d)/g, '$1$2')
+}
+
+/** ปุ่มสลับทิศทางการพิมพ์ตัวเลข วางมุมขวาบนของช่องคำตอบ (ช่องต้องเป็น relative) */
+export function InputDirToggle({ rtl, onToggle }: { rtl: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      title="สลับทิศทางการพิมพ์ตัวเลข"
+      className="absolute top-1 right-1 z-10 text-[10px] leading-tight font-black rounded-full px-2 py-0.5 bg-purple-50 border border-purple-200 text-purple-700 active:scale-95 cursor-pointer"
+    >
+      {rtl ? '← เติมจากขวา' : 'เติมจากซ้าย →'}
+    </button>
+  )
+}
+
 /** แสดง (x ± a)(x ± b) พร้อมไฮไลต์ช่องที่กำลังพิมพ์ + คำแนะนำขั้นต่อไป */
-export function PolyAnswerBox({ input, compact = false }: { input: string; compact?: boolean }) {
+export function PolyAnswerBox({ input, compact = false, rtl = false }: { input: string; compact?: boolean; rtl?: boolean }) {
   const parts = input.split(' ')
   const active = parts.length >= 2 ? 1 : 0
   const step = polyStep(input)
@@ -626,8 +674,9 @@ export function PolyAnswerBox({ input, compact = false }: { input: string; compa
           }`}
         >
           {started && <span className={`font-black ${neg ? 'text-rose-600' : 'text-emerald-600'}`}>{neg ? '−' : '+'}</span>}
+          {isActive && rtl && <Caret />}
           <span className={neg ? 'text-rose-700' : 'text-gray-800'}>{digits}</span>
-          {isActive ? <Caret /> : !digits && <span className="text-gray-300">?</span>}
+          {isActive ? !rtl && <Caret /> : !digits && <span className="text-gray-300">?</span>}
         </span>
       </span>
     )
@@ -641,6 +690,7 @@ export function PolyAnswerBox({ input, compact = false }: { input: string; compa
       <p className={`font-black inline-flex items-center gap-1 ${hint.tone} ${compact ? 'text-[10px]' : 'text-xs'}`}>
         {hint.point && <span aria-hidden="true" style={{ animation: 'mr-point .7s ease-in-out infinite' }}>👉</span>}
         {hint.text}
+        {rtl && (step === 'a_empty' || step === 'b_empty') ? ' • ตัวเลขใหม่เข้าทางซ้าย' : ''}
       </p>
     </div>
   )

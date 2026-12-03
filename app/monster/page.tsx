@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import { CoinIcon } from '@/components/CoinIcon'
-import { PolyAnswerBox, polyStep, Caret, createMusic, preloadSamples, type Music, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
+import { PolyAnswerBox, polyStep, Caret, typeDigit, deleteDigit, stripLeadingZeros, InputDirToggle, createMusic, preloadSamples, type Music, RaceTrack, RaceStyles, ResultConfetti, CountUp, playSfx, type RaceHandle, type SfxName } from '@/components/MonsterRace'
 
 const MAX_LEN = 12
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -85,6 +85,7 @@ export default function MonsterPage() {
   const [error, setError] = useState('')
   const [sound, setSound] = useState(true)
   const [music, setMusic] = useState(true)
+  const [rtl, setRtl] = useState(false)
 
   const [runId, setRunId] = useState('')
   const [stage, setStage] = useState<any>(null)
@@ -383,6 +384,8 @@ export default function MonsterPage() {
   const isPoly = question?.input_type === 'poly_2'
   const isPrimeBool = question?.input_type === 'prime_bool'
   const allowNeg = Boolean(question?.allow_negative || isPoly)
+  // ทิศทางพิมพ์: ซ้าย→ขวา (ปกติ) หรือ ขวา→ซ้าย (เริ่มจากหลักหน่วย) ใช้ไม่ได้กับข้อทศนิยม
+  const useRtl = rtl && !question?.decimals && !isPrimeBool
 
   const toggleSignCurrentToken = () => {
     if (busy || !question || !allowNeg) return
@@ -415,19 +418,19 @@ export default function MonsterPage() {
       parts[parts.length - 1] = last === '' || last === '-' ? last + '0.' : last + '.'
       setInput(parts.join(' '))
     } else if (input.length < MAX_LEN) {
-      setInput((prev) => {
-        const parts = prev.split(' ')
-        const last = parts[parts.length - 1] ?? ''
-        if (last === '0') parts[parts.length - 1] = k
-        else if (last === '-0') parts[parts.length - 1] = '-' + k
-        else parts[parts.length - 1] = last + k
-        return parts.join(' ')
-      })
+      setInput((prev) => typeDigit(prev, k, useRtl))
     }
     vibrate(8)
   }
 
-  const del = () => setInput((v) => v.slice(0, -1))
+  const del = () => setInput((v) => deleteDigit(v, useRtl))
+  const toggleDir = () => {
+    const v = !rtl
+    setRtl(v)
+    try {
+      localStorage.setItem('kc_monster_rtl', v ? '1' : '0')
+    } catch {}
+  }
   const canSend = () => {
     const t = input.trim()
     if (!t || t === '-' || t === '0.' || t === '-0.') return false
@@ -438,7 +441,7 @@ export default function MonsterPage() {
     return true
   }
   const send = () => {
-    if (canSend()) submit(input)
+    if (canSend()) submit(useRtl ? stripLeadingZeros(input) : input)
   }
 
   useEffect(() => {
@@ -485,6 +488,7 @@ export default function MonsterPage() {
   useEffect(() => {
     try {
       setMusic(localStorage.getItem('kc_monster_music') !== '0')
+      setRtl(localStorage.getItem('kc_monster_rtl') === '1')
     } catch {}
     return () => musicRef.current?.stop(0.1)
   }, [])
@@ -1119,13 +1123,16 @@ export default function MonsterPage() {
           </div>
         ) : (
           <>
-            <div className="rounded-2xl bg-white border-2 border-purple-300 px-4 py-2.5 text-center min-h-[3.5rem] flex flex-col items-center justify-center">
+            <div className="relative rounded-2xl bg-white border-2 border-purple-300 px-4 py-2.5 text-center min-h-[3.5rem] flex flex-col items-center justify-center">
+              {!question?.decimals && <InputDirToggle rtl={rtl} onToggle={toggleDir} />}
               {isPoly ? (
-                <PolyAnswerBox input={input} />
+                <PolyAnswerBox input={input} rtl={useRtl} />
               ) : (
                 <span className="text-3xl font-black text-purple-700 tracking-widest">
+                  {useRtl && <Caret />}
                   {input}
-                  <Caret />
+                  {!useRtl && <Caret />}
+                  {useRtl && !input && <span className="ml-2 text-xs font-bold tracking-normal text-gray-400">เริ่มจากหลักหน่วย</span>}
                 </span>
               )}
             </div>
