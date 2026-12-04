@@ -6,6 +6,7 @@
  *  - ด่านเรียงเป็นเส้นทางคดเคี้ยว แบ่งเป็นโซนธีมต่างกัน แต่ละโซนปิดท้ายด้วยบอส
  *  - สถานะด่าน: ผ่านแล้ว (เขียว) · ด่านถัดไป (กะพริบ + ตัวละครของเด็กยืนอยู่) · เล่นได้ · ล็อก (ต้องถึงเลเวล)
  *  - เพื่อนที่พิชิตด่านแล้วจะยืนอยู่ข้างด่านนั้น (ซ้อนทับกัน แสดงทุกคน) — ส่งผ่าน prop clearedBy
+ *    และ "ตัวเราเอง" ก็ยืนอยู่ด้านหน้าสุดของกลุ่มในด่านที่เราพิชิตแล้วด้วย (กรอบสีชมพู) แม้ไม่ได้อยู่ใน clearedBy
  *  - ชนะด่านแล้วกลับมาที่แผนที่ ตัวละครจะเดินจากด่านเดิมไปด่านใหม่ พร้อมเอฟเฟกต์ปลดล็อก
  *  - แตะด่านเพื่อเปิดรายละเอียด (ให้หน้าหลักเป็นคนแสดง) — ไม่มีการเรียกฐานข้อมูลในไฟล์นี้
  *
@@ -32,7 +33,7 @@ type Props = {
   onSelect: (stage: any) => void
   /** ดาวรายด่าน จาก monster_stage_stars: { [stage_id]: { stars: 1..3 } } (ไม่ส่ง = ไม่แสดงดาว) */
   stars?: Record<string, { stars: number }> | null
-  /** คนที่พิชิตแต่ละด่านแล้ว: { [stage_id]: user[] } (ผู้ใช้ปัจจุบันจะถูกข้ามให้เอง) — ไม่ส่ง = ไม่แสดง */
+  /** คนที่พิชิตแต่ละด่านแล้ว: { [stage_id]: user[] } (ผู้ใช้ปัจจุบันจะถูกนำมาไว้หน้าสุดของกลุ่มให้เอง ไม่ซ้ำ) — ไม่ส่ง = ไม่แสดง */
   clearedBy?: Record<string, any[]> | null
   onSfx?: (name: 'whoosh' | 'combo' | 'tick') => void
 }
@@ -64,8 +65,8 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
         <span
           key={u.id ?? i}
           title={u.display_name || 'นักเรียน'}
-          className={`am-anim shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${u.id === meId ? 'border-fuchsia-500' : 'border-white'}`}
-          style={{ width: AV, height: AV, marginLeft: -AV_OVERLAP, animation: `am-idle 2.4s ease-in-out ${(i % 6) * 0.3}s infinite` }}
+          className={`am-anim relative shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${meId != null && u.id === meId ? 'border-fuchsia-500' : 'border-white'}`}
+          style={{ width: AV, height: AV, marginLeft: -AV_OVERLAP, zIndex: meId != null && u.id === meId ? 2 : undefined, animation: `am-idle 2.4s ease-in-out ${(i % 6) * 0.3}s infinite` }}
         >
           <AvatarDisplay user={u} size="xs" />
         </span>
@@ -308,6 +309,9 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
           const isCurrent = i === info.frontier
           const size = p.boss ? BOSS : NODE
           const friends = (clearedBy?.[String(s.id)] || []).filter((u: any) => u && u.id !== student?.id)
+          // ตัวเราเอง: ยืนข้างด่านที่เราพิชิตแล้ว (ถ้าตัวละครกำลังยืนบนด่านนี้อยู่ ไม่ต้องซ้ำ)
+          const showMe = !!student && isCleared && i !== markerIdx
+          const standing = showMe ? [student, ...friends] : friends
           const side = p.x > 50 ? 'left' : 'right' // ให้เพื่อนยืนด้านที่ใกล้กลางจอ ไม่ล้นขอบ
           const tone = isCleared
             ? 'bg-gradient-to-br from-emerald-100 to-emerald-400 border-emerald-600'
@@ -389,8 +393,8 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                 {isCleared && (s.wins || 0) > 1 && <span className="mt-0.5 text-[9px] font-black text-emerald-700">ชนะ ×{s.wins}</span>}
               </div>
 
-              {/* เพื่อนที่พิชิตด่านนี้แล้ว ยืนอยู่ข้างด่าน */}
-              {friends.length > 0 && (
+              {/* เราและเพื่อนที่พิชิตด่านนี้แล้ว ยืนอยู่ข้างด่าน */}
+              {standing.length > 0 && (
                 <div
                   className="absolute"
                   style={{
@@ -400,7 +404,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                     zIndex: 6,
                   }}
                 >
-                  <MiniAvatars users={friends} perRow={6} onClick={() => onSelect(s)} />
+                  <MiniAvatars users={standing} perRow={6} meId={student?.id} onClick={() => onSelect(s)} />
                 </div>
               )}
             </div>

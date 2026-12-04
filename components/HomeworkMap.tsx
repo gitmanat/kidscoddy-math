@@ -8,6 +8,7 @@
  *  - ชุดที่ตั้งเป็น "ทางเลือก" (problem_sets.is_optional = true เช่น วิทยาศาสตร์) ไม่ใช่การบ้านบังคับ:
  *    แสดงเป็น "ด่านเสริม" ในโซนแยกด้านล่าง ไม่นับเป็นงานค้าง ไม่นับในความคืบหน้า/อันดับของสัปดาห์
  *  - เพื่อนที่พิชิตด่านแล้วจะ "ยืน" อยู่ข้างด่านนั้น และคนที่พิชิตครบทั้งสัปดาห์ยืนอยู่ที่เส้นชัย
+ *    (รวม "ตัวเราเอง" ด้วย — อยู่หน้าสุดของกลุ่ม กรอบสีชมพู)
  *  - ไม่มีการล็อกด่านตามวัน: เด็กที่มาทำรวดเดียววันศุกร์ก็กดเล่นด่านไหนก่อนก็ได้
  *  - สถานะเห็นชัดในแวบเดียว: พิชิตแล้ว (ทอง) · ทำค้างครึ่งทาง (ส้ม) · ค้างเลยกำหนด (แดง)
  *    · วันนี้ (ม่วงคราม) · ล่วงหน้า (ฟ้า) · ด่านที่ตัวละครยืนอยู่ = ด่านแรกที่ยังไม่เต็ม
@@ -140,8 +141,8 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
         <span
           key={u.id}
           title={u.display_name || 'นักเรียน'}
-          className={`hm-anim shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${u.id === meId ? 'border-fuchsia-500' : 'border-white'}`}
-          style={{ width: AV, height: AV, marginLeft: -AV_OVERLAP, animation: `hm-idle 2.4s ease-in-out ${(i % 6) * 0.3}s infinite` }}
+          className={`hm-anim relative shrink-0 rounded-full overflow-hidden border-2 bg-white shadow ${meId != null && u.id === meId ? 'border-fuchsia-500' : 'border-white'}`}
+          style={{ width: AV, height: AV, marginLeft: -AV_OVERLAP, zIndex: meId != null && u.id === meId ? 2 : undefined, animation: `hm-idle 2.4s ease-in-out ${(i % 6) * 0.3}s infinite` }}
         >
           <AvatarDisplay user={u} size="xs" />
         </span>
@@ -260,10 +261,13 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         m.set(u.id, c)
       })
     })
-    return Array.from(m.values())
+    const others = Array.from(m.values())
       .filter((c) => c.n >= req.length)
       .map((c) => c.user)
-  }, [req, completionsBySet])
+      .filter((u: any) => u.id !== student?.id)
+    // ตัวเราเอง: ถ้าพิชิตครบทั้งสัปดาห์ (ดูจากข้อมูลของเราเอง) ให้ยืนที่เส้นชัยด้วย อยู่หน้าสุด
+    return info.allDone && student ? [student, ...others] : others
+  }, [req, completionsBySet, info.allDone, student])
 
   const layout = useMemo(() => {
     const pts: { x: number; y: number; boss: boolean }[] = []
@@ -415,6 +419,9 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
   const renderNode = (it: Item, i: number, p: { x: number; y: number; boss: boolean }, size: number, isOpt: boolean) => {
     const isCurrent = !isOpt && i === info.frontier
     const friends = (completionsBySet[it.set.id] || []).filter((u: any) => u.isPerfect && u.id !== student?.id)
+    // ตัวเราเอง: ยืนข้างด่านที่เราพิชิตแล้ว (ถ้าตัวละครกำลังยืนบนด่านนี้อยู่ ไม่ต้องซ้ำ)
+    const showMe = !!student && it.perfect && (isOpt || i !== markerIdx)
+    const standing = showMe ? [student, ...friends] : friends
     const tone = it.perfect
       ? 'bg-gradient-to-br from-emerald-100 to-emerald-400 border-emerald-600'
       : it.inProgress
@@ -521,8 +528,8 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           {p.boss && !it.perfect && <span className="mt-0.5 px-2 rounded-full bg-rose-600 text-white text-[9px] font-black">BOSS ประจำสัปดาห์</span>}
         </div>
 
-        {/* เพื่อนที่พิชิตด่านนี้แล้ว ยืนอยู่ข้างด่าน */}
-        {friends.length > 0 && (
+        {/* เราและเพื่อนที่พิชิตด่านนี้แล้ว ยืนอยู่ข้างด่าน */}
+        {standing.length > 0 && (
           <div
             className="absolute"
             style={{
@@ -532,7 +539,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
               zIndex: 6,
             }}
           >
-            <MiniAvatars users={friends} perRow={6} onClick={() => setSelectedId(String(it.set.id))} />
+            <MiniAvatars users={standing} perRow={6} meId={student?.id} onClick={() => setSelectedId(String(it.set.id))} />
           </div>
         )}
       </div>
