@@ -25,6 +25,8 @@ export interface AttemptMetrics {
   paste_count: number
   max_jump: number
   input_mode: 'native' | 'keypad' | 'choice'
+  knowledge_opened: boolean // เปิดอ่านความรู้ในช่วงของครั้งนี้
+  knowledge_ms: number // เวลาที่เปิดอ่านในช่วงนี้
 }
 
 interface TrackerState {
@@ -41,6 +43,9 @@ interface TrackerState {
   pasteCount: number
   maxJump: number
   mode: 'native' | 'keypad' | 'choice'
+  knowledgeOpenedAt: number | null
+  knowledgeMs: number
+  knowledgeOpens: number
 }
 
 const MIN_AWAY_MS = 1500 // ออกจากหน้าจอสั้นกว่านี้ (เช่น แจ้งเตือนเด้ง) ไม่นับเป็น "ออกไป"
@@ -64,6 +69,9 @@ function fresh(problemId: string | null): TrackerState {
     pasteCount: 0,
     maxJump: 0,
     mode: 'native',
+    knowledgeOpenedAt: null,
+    knowledgeMs: 0,
+    knowledgeOpens: 0,
   }
 }
 
@@ -146,6 +154,24 @@ export function useAttemptTracker() {
         get().pasteCount += 1
       },
 
+      /** 📚 เด็กเปิด popup ความรู้ */
+      knowledgeOpen() {
+        const s = get()
+        if (s.knowledgeOpenedAt === null) {
+          s.knowledgeOpenedAt = Date.now()
+          s.knowledgeOpens += 1
+        }
+      },
+
+      /** 📚 เด็กปิด popup ความรู้ */
+      knowledgeClose() {
+        const s = get()
+        if (s.knowledgeOpenedAt !== null) {
+          s.knowledgeMs += Date.now() - s.knowledgeOpenedAt
+          s.knowledgeOpenedAt = null
+        }
+      },
+
       /** เรียกตอนกดส่ง: ถ่ายค่าที่วัดได้ของ "ครั้งนี้" */
       snapshot(): AttemptMetrics {
         const s = get()
@@ -172,6 +198,8 @@ export function useAttemptTracker() {
           paste_count: s.pasteCount,
           max_jump: s.maxJump,
           input_mode: s.mode,
+          knowledge_opened: s.knowledgeOpens > 0,
+          knowledge_ms: s.knowledgeMs + (s.knowledgeOpenedAt !== null ? now - s.knowledgeOpenedAt : 0),
         }
       },
 

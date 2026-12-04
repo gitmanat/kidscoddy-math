@@ -13,6 +13,10 @@ import {
   fmtDur,
   hasTiming,
   summarizeDays,
+  knowledgeStats,
+  pctRatio,
+  THRESHOLDS,
+  type KnowledgeStats,
 } from '@/lib/attemptInsights'
 
 const levelCls = (level: 'high' | 'mid' | 'low') =>
@@ -74,6 +78,13 @@ export function AttemptList({ attempts, fallbackSub }: { attempts: AttemptRow[];
                 <span className="font-semibold text-gray-300">ไม่มีข้อมูลเวลา</span>
               )}
               {a.viewed_solution_before && <span className="font-semibold text-rose-600">📖 ดูเฉลยแล้ว</span>}
+              {a.knowledge_opened ? (
+                <span className="px-1.5 py-0.5 rounded-full border bg-amber-50 border-amber-200 text-amber-800 font-extrabold" title="เปิด popup ความรู้ระหว่างทำครั้งนี้">
+                  📚 เปิดอ่านความรู้ {fmtDur(a.knowledge_ms)}{(a.knowledge_ms || 0) < THRESHOLDS.skimMs ? ' (แวบเดียว)' : ''}
+                </span>
+              ) : a.knowledge_before ? (
+                <span className="font-semibold text-gray-400" title="เคยเปิดอ่านความรู้ของชุดนี้ในรอบเข้าหน้านี้แล้ว">📚 เคยเปิดอ่านแล้ว</span>
+              ) : null}
               {flags.map((f) => (
                 <span key={f} title={FLAG_INFO[f].tip} className={`px-1.5 py-0.5 rounded-full border font-extrabold ${levelCls(FLAG_INFO[f].level)}`}>
                   {FLAG_INFO[f].icon} {FLAG_INFO[f].label}
@@ -106,6 +117,16 @@ export function BehaviorCard({ attempts, onExportCsv, modeLabel }: { attempts: A
   const sum = behaviorSummary(attempts)
   const days = summarizeDays(attempts)
   const shownDays = showAllDays ? days : days.slice(0, 10)
+  const ks = knowledgeStats(attempts)
+  const insights = behaviorInsights(sum)
+  if (ks.opens > 0) {
+    const aw = ks.afterWrong.opened
+    insights.splice(
+      Math.max(0, insights.length - 1),
+      0,
+      `📚 เปิดอ่านความรู้ ${ks.opens} ครั้ง${ks.skims ? ` (เปิดแวบเดียวไม่ได้อ่านจริง ${ks.skims} ครั้ง)` : ''}${aw.n ? ` • หลังตอบผิดแล้วเปิดอ่าน ถูกในครั้งถัดไป ${aw.correct}/${aw.n} ครั้ง` : ''}`
+    )
+  }
   const pct = (v: number | null) => (v === null ? '–' : `${Math.round(v * 100)}%`)
 
   return (
@@ -132,7 +153,7 @@ export function BehaviorCard({ attempts, onExportCsv, modeLabel }: { attempts: A
           </div>
 
           <ul className="space-y-2">
-            {behaviorInsights(sum).map((t, i) => (
+            {insights.map((t, i) => (
               <li key={i} className="flex gap-2 text-sm font-semibold text-gray-700 bg-sky-50/60 border border-sky-100 rounded-xl px-3.5 py-2.5">
                 <span>🔎</span>
                 <span>{t}</span>
@@ -178,5 +199,81 @@ export function BehaviorCard({ attempts, onExportCsv, modeLabel }: { attempts: A
         </div>
       )}
     </section>
+  )
+}
+
+// =====================================================================
+// 3) ผลของ "ความรู้" — ชุดโจทย์ทั้งชุด (การ์ด) และรายข้อ (ชิป)
+// =====================================================================
+const Mini = ({ label, value, sub }: { label: string; value: string; sub?: string }) => (
+  <div className="bg-amber-50/60 border border-amber-100 rounded-2xl p-3.5">
+    <div className="text-[11px] font-extrabold text-gray-500">{label}</div>
+    <div className="text-xl font-black text-gray-800 mt-0.5">{value}</div>
+    {sub && <div className="text-[11px] font-semibold text-gray-400 mt-0.5">{sub}</div>}
+  </div>
+)
+
+export function KnowledgeImpactCard({ stats, hasKnowledge, onEdit }: { stats: KnowledgeStats; hasKnowledge: boolean; onEdit: () => void }) {
+  return (
+    <section className="bg-white/95 backdrop-blur-sm p-5 md:p-6 rounded-3xl shadow-md border border-amber-100 print:shadow-none">
+      <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+        <div>
+          <h3 className="text-base md:text-lg font-black text-gray-800">📚 ผลของ "ความรู้เรื่องนี้"</h3>
+          <p className="text-xs text-gray-500 mt-0.5">วัดว่าเด็กเปิดอ่านจริงไหม และเปิดแล้วทำได้ดีขึ้นหรือเปล่า</p>
+        </div>
+        <button onClick={onEdit} className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-extrabold rounded-xl cursor-pointer print:hidden">
+          ✏️ {hasKnowledge ? 'แก้ไขความรู้ชุดนี้' : 'เพิ่มความรู้ชุดนี้'}
+        </button>
+      </div>
+
+      {!hasKnowledge ? (
+        <p className="text-sm text-gray-400 text-center py-4">ชุดนี้ยังไม่มีเนื้อหาความรู้ กด "เพิ่มความรู้ชุดนี้" เพื่อไปเขียนในหน้าทำแบบฝึก</p>
+      ) : stats.tracked === 0 ? (
+        <p className="text-sm text-gray-400 text-center py-4">ยังไม่มีข้อมูล ระบบเริ่มเก็บตั้งแต่อัปเดตนี้ จะแสดงเมื่อเด็กเริ่มทำชุดนี้</p>
+      ) : (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <Mini label="เด็กที่เปิดอ่าน" value={`${stats.openers}/${stats.doers} คน`} sub={`เปิดแวบเดียว (< ${THRESHOLDS.skimMs / 1000} วิ) ${stats.skims} ครั้ง`} />
+            <Mini label="เวลาอ่าน (มัธยฐาน)" value={fmtDur(stats.medianReadMs)} sub={`${stats.opens} ครั้งที่เปิด`} />
+            <Mini
+              label="ถูกตั้งแต่ครั้งแรก"
+              value={`${pctRatio(stats.first.opened)} vs ${pctRatio(stats.first.notOpened)}`}
+              sub={`เปิดอ่านแล้ว (${stats.first.opened.n}) vs ยังไม่เปิด (${stats.first.notOpened.n})`}
+            />
+            <Mini
+              label="ตอบผิดแล้ว ครั้งถัดไปถูก"
+              value={`${pctRatio(stats.afterWrong.opened)} vs ${pctRatio(stats.afterWrong.notOpened)}`}
+              sub={`เปิดอ่านระหว่างครั้ง (${stats.afterWrong.opened.n}) vs ไม่เปิด (${stats.afterWrong.notOpened.n})`}
+            />
+          </div>
+          <p className="text-[11px] text-gray-400 leading-relaxed">
+            ⚠️ อ่านอย่างระวัง: เด็กที่ไม่ค่อยเก่งมักเป็นคนเปิดอ่านมากกว่า ตัวเลข "ตั้งแต่ครั้งแรก" จึงอาจดูต่ำกว่าทั้งที่ความรู้ช่วยได้ ส่วน "ตอบผิดแล้วครั้งถัดไปถูก" เทียบเด็กที่ผิดเหมือนกัน เชื่อถือได้มากกว่า แต่ต้องมีจำนวนครั้งมากพอ (อย่างน้อยหลักสิบ) ก่อนสรุป
+          </p>
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function KnowledgeChips({ k }: { k?: KnowledgeStats }) {
+  if (!k || k.tracked === 0) return null
+  const cmpFirst = k.first.opened.n >= 3 && k.first.notOpened.n >= 3
+  const aw = k.afterWrong
+  return (
+    <>
+      <span className={`text-[11px] font-extrabold ${k.openers > 0 ? 'text-amber-700' : 'text-gray-400'}`}>
+        📚 {k.openers > 0 ? `เปิดอ่านความรู้ ${k.openers}/${k.doers} คน` : 'ยังไม่มีใครเปิดอ่านความรู้'}
+      </span>
+      {cmpFirst && (
+        <span className="text-[11px] font-extrabold text-amber-700" title="สัดส่วนที่ถูกตั้งแต่ครั้งแรก เทียบเด็กที่เปิดอ่านความรู้แล้ว กับยังไม่เปิด (เด็กที่ไม่เก่งมักเปิดมากกว่า ตัวเลขนี้จึงอาจเอนเอียง)">
+          ถูกครั้งแรก เปิดอ่าน {pctRatio(k.first.opened)} vs ไม่เปิด {pctRatio(k.first.notOpened)}
+        </span>
+      )}
+      {aw.opened.n >= 2 && (
+        <span className="text-[11px] font-extrabold text-amber-700" title="เด็กที่ตอบผิดแล้ว ระหว่างครั้งเปิดอ่านความรู้ ครั้งถัดไปถูกกี่ %">
+          หลังผิดแล้วเปิดอ่าน → ถูกต่อ {pctRatio(aw.opened)} ({aw.opened.correct}/{aw.opened.n}){aw.notOpened.n >= 2 ? ` vs ไม่เปิด ${pctRatio(aw.notOpened)}` : ''}
+        </span>
+      )}
+    </>
   )
 }

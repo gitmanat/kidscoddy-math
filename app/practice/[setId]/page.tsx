@@ -13,6 +13,7 @@ import SosChatDrawer, { type SosChatDrawerHandle } from '@/components/SosChatDra
 import { useClassroomPresence, getTeacherStatus } from '@/lib/chat'
 import { useActivityReporter } from '@/lib/activity'
 import { useAttemptTracker, type InputSource } from '@/lib/attemptTracker'
+import KnowledgeModal from '@/components/KnowledgeModal'
 
 function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const resolvedParams = use(params)
@@ -26,6 +27,8 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const [loading, setLoading] = useState(true)
 
   const [isSosModalOpen, setIsSosModalOpen] = useState(false)
+  const [isKnowledgeOpen, setIsKnowledgeOpen] = useState(false) // 📚 popup ความรู้เรื่องนี้
+  const knowledgeBeforeRef = useRef(false) // เด็กเคยเปิดอ่านความรู้ในรอบเข้าหน้านี้แล้วหรือยัง
   const [sosMessage, setSosMessage] = useState('')
   const [sosSending, setSosSending] = useState(false)
   const [sosError, setSosError] = useState('')
@@ -188,6 +191,80 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     enabled: !loading && !isCompleted, // ทำจบชุดแล้ว = ไม่ได้กำลังทำ ระบบจะลบสถานะให้
   })
 
+  // 📚 ความรู้เรื่องนี้: เด็กอ่านอย่างเดียว / แอดมิน (role = 'admin') แก้ไขได้
+  const isAdmin = student?.role === 'admin'
+  const knowledgeText: string = problemSet?.knowledge_text || ''
+  const saveKnowledge = async (text: string): Promise<string | void> => {
+    const prevText: string = problemSet?.knowledge_text || ''
+    const adminName: string = student?.display_name || student?.username || 'แอดมิน'
+    let warning: string | undefined
+
+    // 1) เก็บเป็นเวอร์ชันในประวัติก่อน (ตารางเพิ่มได้อย่างเดียว) แล้วค่อยทับของจริง
+    try {
+      const { data: last, error: lastErr } = await supabase
+        .from('problem_set_knowledge_versions')
+        .select('knowledge_text')
+        .eq('set_id', setId)
+        .order('saved_at', { ascending: false })
+        .limit(1)
+      if (lastErr) throw lastErr
+      const rows: any[] = []
+      // ฉบับเดิมที่ยังไม่เคยอยู่ในประวัติ (เช่น เขียนไว้ก่อนมีระบบประวัติ) เก็บไว้ด้วย
+      if (prevText.trim() && (!last?.length || last[0].knowledge_text !== prevText)) {
+        rows.push({
+          set_id: setId,
+          knowledge_text: prevText,
+          note: 'ฉบับก่อนแก้ไข',
+          saved_by_name: null,
+          saved_at: problemSet?.knowledge_updated_at || new Date(Date.now() - 1000).toISOString(),
+        })
+      }
+      rows.push({ set_id: setId, knowledge_text: text, note: text.trim() ? null : 'ลบเนื้อหาทั้งหมด', saved_by_name: adminName })
+      const { error: insErr } = await supabase.from('problem_set_knowledge_versions').insert(rows)
+      if (insErr) throw insErr
+    } catch (e: any) {
+      console.warn('บันทึกประวัติเวอร์ชันไม่สำเร็จ:', e?.message || e)
+      warning = 'บันทึกประวัติเวอร์ชันไม่สำเร็จ (ยังไม่ได้รัน sql/knowledge_tracking_and_versions.sql?) จึงย้อนกลับฉบับเดิมไม่ได้'
+    }
+
+    // 2) บันทึกเนื้อหาจริง
+    const { data, error } = await supabase
+      .from('problem_sets')
+      .update({ knowledge_text: text, knowledge_updated_at: new Date().toISOString() })
+      .eq('id', setId)
+      .select('id')
+    if (error) {
+      throw new Error(error.message?.includes('knowledge_text') ? 'ยังไม่มีคอลัมน์ knowledge_text ในฐานข้อมูล (รัน sql/set_knowledge.sql ก่อน)' : error.message)
+    }
+    if (!data || data.length === 0) throw new Error('ไม่มีสิทธิ์บันทึก (ตรวจนโยบาย RLS ของตาราง problem_sets)')
+    setProblemSet((prev: any) => ({ ...prev, knowledge_text: text, knowledge_updated_at: new Date().toISOString() }))
+    return warning
+  }
+
+  const loadKnowledgeHistory = async () => {
+    const { data, error } = await supabase
+      .from('problem_set_knowledge_versions')
+      .select('id, knowledge_text, note, saved_by_name, saved_at')
+      .eq('set_id', setId)
+      .order('saved_at', { ascending: false })
+      .limit(50)
+    if (error) throw new Error('โหลดประวัติไม่ได้ (ยังไม่ได้รัน sql/knowledge_tracking_and_versions.sql?)')
+    return data || []
+  }
+
+  // 📚 เปิด/ปิด popup ความรู้ — เด็กเท่านั้นที่ถูกบันทึกการเปิดอ่าน (แอดมินแค่เปิดดู/แก้)
+  const openKnowledge = () => {
+    if (!isAdmin) {
+      tracker.knowledgeOpen()
+      knowledgeBeforeRef.current = true
+    }
+    setIsKnowledgeOpen(true)
+  }
+  const closeKnowledge = () => {
+    if (!isAdmin) tracker.knowledgeClose()
+    setIsKnowledgeOpen(false)
+  }
+
   const closeWrongPopup = () => {
     if (wrongPopupTimerRef.current) clearTimeout(wrongPopupTimerRef.current)
     setWrongPopup(null)
@@ -269,7 +346,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     if (!studentAns) return
 
     // ⏱ ถ่ายเวลา/พฤติกรรมของ "ครั้งนี้" ทันที (ก่อน await ใด ๆ) แล้วเริ่มจับเวลาครั้งถัดไป
-    const metrics = tracker.snapshot()
+    const metrics = { ...tracker.snapshot(), knowledge_before: knowledgeBeforeRef.current }
     tracker.afterAttempt()
 
     // ตรวจด้วยตัวตรวจคำตอบคณิตศาสตร์ (เศษส่วน/จำนวนคละ/สมการ/รากที่สอง/ยกกำลัง) — ดู lib/answerMath.ts
@@ -354,21 +431,30 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
       }, { onConflict: 'user_id,problem_id' })
 
       // 🧾 บันทึก log รายครั้ง (ไม่ให้กระทบการทำโจทย์ ถ้าบันทึกไม่สำเร็จแค่เตือนใน console)
+      const attemptRow = {
+        user_id: student.id,
+        problem_id: currentProb.id,
+        set_id: setId,
+        attempt_no: nextAttempts,
+        answer: studentAns.slice(0, 500),
+        is_correct: isCorrect,
+        is_review: alreadySolvedInDb,
+        viewed_solution_before: !!existingSub?.viewed_solution,
+        ...metrics,
+      }
       supabase
         .from('submission_attempts')
-        .insert({
-          user_id: student.id,
-          problem_id: currentProb.id,
-          set_id: setId,
-          attempt_no: nextAttempts,
-          answer: studentAns.slice(0, 500),
-          is_correct: isCorrect,
-          is_review: alreadySolvedInDb,
-          viewed_solution_before: !!existingSub?.viewed_solution,
-          ...metrics,
-        })
-        .then(({ error }) => {
-          if (error) console.warn('บันทึกประวัติการตอบรายครั้งไม่สำเร็จ:', error.message)
+        .insert(attemptRow)
+        .then(async ({ error }) => {
+          if (!error) return
+          // ถ้ายังไม่ได้รัน SQL คอลัมน์ knowledge_* ให้ลองบันทึกใหม่แบบไม่มีฟิลด์ความรู้ (ไม่ให้ประวัติการตอบหาย)
+          if (/knowledge_/.test(error.message || '')) {
+            const { knowledge_opened, knowledge_ms, knowledge_before, ...legacy } = attemptRow
+            const retry = await supabase.from('submission_attempts').insert(legacy)
+            if (retry.error) console.warn('บันทึกประวัติการตอบรายครั้งไม่สำเร็จ:', retry.error.message)
+            return
+          }
+          console.warn('บันทึกประวัติการตอบรายครั้งไม่สำเร็จ:', error.message)
         })
 
       // ถ้าตอบถูกครั้งแรก และยังไม่เคยถูกข้อนี้มาก่อน -> บวก +1 XP, +1 Coin และอัปเดต Streak ทันที!
@@ -605,6 +691,17 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 pb-12">
+      {/* 📚 Popup ความรู้เรื่องนี้ (แอดมินแก้ไขได้) */}
+      <KnowledgeModal
+        open={isKnowledgeOpen}
+        onClose={closeKnowledge}
+        title={problemSet?.title}
+        text={knowledgeText}
+        isAdmin={isAdmin}
+        onSave={saveKnowledge}
+        onLoadHistory={isAdmin ? loadKnowledgeHistory : undefined}
+      />
+
       {/* ❌ Popup ตอบผิด: เด้งกลางจอให้เห็นชัด แตะที่ไหนก็ปิดได้ (ปิดเองใน 2 วิ) */}
       {wrongPopup && (
         <div onClick={closeWrongPopup} className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center z-40 p-4 cursor-pointer">
@@ -735,6 +832,16 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 <label className="block text-xs font-bold text-gray-500">
                   {isMulti ? '☑️ เลือกคำตอบที่ถูกต้อง (อาจจะมากกว่า 1 ข้อ)' : 'คำตอบของคุณ:'}
                 </label>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                {(knowledgeText.trim() || isAdmin) && (
+                  <button
+                    type="button"
+                    onClick={openKnowledge}
+                    className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-extrabold rounded-xl border border-amber-200 transition cursor-pointer flex items-center gap-1 shadow-xs"
+                  >
+                    <span>📚</span> ความรู้เรื่องนี้{isAdmin && !knowledgeText.trim() && <span className="text-[10px] font-bold text-amber-600">(ยังว่าง)</span>}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsSosModalOpen(true)}
@@ -742,6 +849,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 >
                   <span>🙋‍♂️</span> ติดโจทย์? ขอความช่วยเหลือจากคุณครู
                 </button>
+                </div>
               </div>
 
               {isMulti ? (

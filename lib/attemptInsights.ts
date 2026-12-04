@@ -26,6 +26,9 @@ export interface AttemptRow {
   paste_count?: number | null
   max_jump?: number | null
   input_mode?: string | null
+  knowledge_opened?: boolean | null // null = ข้อมูลก่อนมีระบบนี้
+  knowledge_ms?: number | null
+  knowledge_before?: boolean | null
 }
 
 export const THRESHOLDS = {
@@ -34,6 +37,7 @@ export const THRESHOLDS = {
   awayMs: 5000, // ออกจากหน้าจอรวมกี่ ms ถึงนับว่า "ออกไปทำอย่างอื่น"
   burstChars: 5, // คำตอบโผล่ทีเดียวกี่ตัวอักษร (โดยกดคีย์ไม่เกิน 2 ครั้ง)
   slowMs: 5 * 60 * 1000, // นานเกินกี่ ms = นานผิดปกติ
+  skimMs: 3000, // เปิดอ่านความรู้น้อยกว่านี้ = เปิดแวบเดียว ไม่ได้อ่านจริง
 }
 
 export type AttemptFlagCode = 'paste' | 'left' | 'burst' | 'guess' | 'instant' | 'slow'
@@ -243,6 +247,84 @@ export function behaviorInsights(s: BehaviorSummary): string[] {
   return out
 }
 
+// ---------- ผลของ "ความรู้" ----------
+export interface Ratio {
+  n: number
+  correct: number
+}
+export interface KnowledgeStats {
+  tracked: number // จำนวนครั้งที่ตอบที่มีข้อมูลเรื่องความรู้
+  doers: number // เด็กที่ทำ (ในข้อมูลที่มีข้อมูลความรู้)
+  openers: number // เด็กที่เปิดอ่านอย่างน้อย 1 ครั้ง
+  opens: number // จำนวนครั้งที่ตอบที่มีการเปิดอ่านในช่วงนั้น
+  skims: number // เปิดแต่แวบเดียว
+  medianReadMs: number | null
+  first: { opened: Ratio; notOpened: Ratio } // ตอบครั้งแรก: เปิดอ่านแล้ว/ยังไม่เปิด -> ถูกกี่ %
+  afterWrong: { opened: Ratio; notOpened: Ratio } // หลังตอบผิด: ระหว่างครั้ง เปิดอ่าน/ไม่เปิด -> ครั้งถัดไปถูกกี่ %
+}
+
+const ratio = (): Ratio => ({ n: 0, correct: 0 })
+export const pctRatio = (r: Ratio) => (r.n ? `${Math.round((100 * r.correct) / r.n)}%` : '–')
+
+export function knowledgeStats(rows: AttemptRow[]): KnowledgeStats {
+  const tracked = rows.filter((a) => typeof a.knowledge_opened === 'boolean')
+  const doers = new Set<string>()
+  const openers = new Set<string>()
+  const reads: number[] = []
+  let skims = 0
+  let opens = 0
+  tracked.forEach((a) => {
+    doers.add(String(a.user_id))
+    if (a.knowledge_opened) {
+      opens += 1
+      openers.add(String(a.user_id))
+      reads.push(n(a.knowledge_ms))
+      if (n(a.knowledge_ms) < THRESHOLDS.skimMs) skims += 1
+    }
+  })
+
+  const first = { opened: ratio(), notOpened: ratio() }
+  const afterWrong = { opened: ratio(), notOpened: ratio() }
+  const groups = new Map<string, AttemptRow[]>()
+  rows.forEach((a) => {
+    if (a.is_review) return
+    const k = `${a.user_id}|${a.problem_id}`
+    if (!groups.has(k)) groups.set(k, [])
+    groups.get(k)!.push(a)
+  })
+  groups.forEach((list) => {
+    list.sort((x, y) => x.submitted_at.localeCompare(y.submitted_at))
+    const f = list[0]
+    if (typeof f.knowledge_opened === 'boolean') {
+      const b = f.knowledge_opened || f.knowledge_before ? first.opened : first.notOpened
+      b.n += 1
+      if (f.is_correct) b.correct += 1
+    }
+    for (let k = 1; k < list.length; k++) {
+      if (list[k - 1].is_correct) break
+      const cur = list[k]
+      if (typeof cur.knowledge_opened !== 'boolean') continue
+      const b = cur.knowledge_opened ? afterWrong.opened : afterWrong.notOpened
+      b.n += 1
+      if (cur.is_correct) b.correct += 1
+    }
+  })
+
+  return { tracked: tracked.length, doers: doers.size, openers: openers.size, opens, skims, medianReadMs: median(reads), first, afterWrong }
+}
+
+export function knowledgeStatsByProblem(rows: AttemptRow[]): Map<string, KnowledgeStats> {
+  const by = new Map<string, AttemptRow[]>()
+  rows.forEach((a) => {
+    const k = String(a.problem_id)
+    if (!by.has(k)) by.set(k, [])
+    by.get(k)!.push(a)
+  })
+  const out = new Map<string, KnowledgeStats>()
+  by.forEach((list, k) => out.set(k, knowledgeStats(list)))
+  return out
+}
+
 // ---------- CSV ----------
 export function attemptCsvRows(
   rows: AttemptRow[],
@@ -255,7 +337,7 @@ export function attemptCsvRows(
   const head = [
     'ชื่อ', 'username', 'กลุ่ม', 'วันที่', 'เวลา', 'ชุด', 'ข้อที่', 'ครั้งที่', 'คำตอบ', 'เฉลย', 'ผล', 'ทบทวน(ถูกแล้ว)',
     'อยู่หน้าจอ(วิ)', 'นาฬิกาจริง(วิ)', 'คิดก่อนพิมพ์(วิ)', 'พิมพ์(วิ)', 'ออกจากหน้าจอ(ครั้ง)', 'ออกจากหน้าจอ(วิ)',
-    'กดคีย์', 'แป้นแอป', 'วาง', 'ตัวอักษรพรวดสูงสุด', 'ช่องทาง', 'ดูเฉลยก่อนส่ง', 'ธงเตือน',
+    'กดคีย์', 'แป้นแอป', 'วาง', 'ตัวอักษรพรวดสูงสุด', 'ช่องทาง', 'ดูเฉลยก่อนส่ง', 'เปิดอ่านความรู้ในครั้งนี้', 'อ่านความรู้(วิ)', 'เคยเปิดความรู้ก่อนหน้า', 'ธงเตือน',
   ]
   const sec = (v?: number | null) => (v === null || v === undefined ? '' : Math.round(v / 100) / 10)
   const out: (string | number)[][] = [head]
@@ -271,6 +353,7 @@ export function attemptCsvRows(
       sec(a.active_ms), sec(a.wall_ms), sec(a.first_input_ms), sec(a.typing_ms),
       a.hidden_count ?? '', sec(a.hidden_ms), a.keystrokes ?? '', a.keypad_taps ?? '', a.paste_count ?? '', a.max_jump ?? '',
       a.input_mode ?? '', a.viewed_solution_before ? 'ใช่' : '',
+      a.knowledge_opened == null ? '' : a.knowledge_opened ? 'ใช่' : 'ไม่', a.knowledge_opened ? sec(a.knowledge_ms) : '', a.knowledge_before == null ? '' : a.knowledge_before ? 'ใช่' : 'ไม่',
       classifyAttempt(a).map((f) => FLAG_INFO[f].label).join(' | '),
     ])
   })

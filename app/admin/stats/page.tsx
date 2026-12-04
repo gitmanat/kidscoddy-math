@@ -19,8 +19,8 @@ import {
   type ErrorType,
   type SetResult,
 } from '@/lib/statsAnalytics'
-import { AttemptList, BehaviorCard } from '@/components/AttemptAnalysis'
-import { type AttemptRow, attemptCsvRows, buildAttemptIndex, fmtClock, fmtDateShort, fmtDur, groupByProblem, summarizeBySet } from '@/lib/attemptInsights'
+import { AttemptList, BehaviorCard, KnowledgeImpactCard, KnowledgeChips } from '@/components/AttemptAnalysis'
+import { type AttemptRow, attemptCsvRows, buildAttemptIndex, fmtClock, fmtDateShort, fmtDur, groupByProblem, summarizeBySet, knowledgeStats, knowledgeStatsByProblem } from '@/lib/attemptInsights'
 
 // =====================================================================
 // ดึงข้อมูลทั้งตารางแบบแบ่งหน้า (Supabase ส่งกลับสูงสุด 1,000 แถวต่อครั้ง)
@@ -563,6 +563,9 @@ export default function AdminStatsPage() {
   const profileAttempts: AttemptRow[] = (attemptIndex.byUser.get(selectedStudentId) || []).filter((a) => setById.has(setOfAttempt(a)))
   const profileAttemptsByProblem = groupByProblem(profileAttempts)
   const profileSetTime = summarizeBySet(profileAttempts, setOfAttempt)
+  const currentSetAttempts = selectedSetId ? attempts.filter((a) => setOfAttempt(a) === selectedSetId) : []
+  const currentSetKnowledge = knowledgeStats(currentSetAttempts)
+  const knowledgeByProblem = knowledgeStatsByProblem(currentSetAttempts)
   const trendSets = profile ? [...profile.perSet].filter((r) => r.answered > 0).sort((a, b) => a.day.localeCompare(b.day)).slice(-12) : []
 
   const PROFILE_SETS_PAGE_SIZE = 10
@@ -933,6 +936,8 @@ export default function AdminStatsPage() {
                   <Kpi icon="⏳" label="ยังไม่เริ่ม" value={String(currentSetStat.eligible - currentSetStat.attempted)} sub="คน" color="rose" />
                 </div>
 
+                <KnowledgeImpactCard stats={currentSetKnowledge} hasKnowledge={!!String((currentSet as any).knowledge_text || '').trim()} onEdit={() => router.push(`/practice/${selectedSetId}`)} />
+
                 <div className="grid lg:grid-cols-3 gap-6">
                   <Card title="การกระจายคะแนน" subtitle="จำนวนนักเรียนในแต่ละช่วง">
                     <div className="space-y-2.5">
@@ -972,6 +977,7 @@ export default function AdminStatsPage() {
                               <div className="flex flex-wrap items-center gap-2 text-xs">
                                 <span className="text-gray-500">เฉลย: <b className="font-mono text-indigo-600">{p.correct_answer}</b></span>
                                 {attemptIndex.medianFirstByProblem.get(String(p.id)) != null && <span className="text-[11px] font-extrabold text-sky-600">⏱ เวลาครั้งแรก (มัธยฐาน) {fmtDur(attemptIndex.medianFirstByProblem.get(String(p.id)))}</span>}
+                                <KnowledgeChips k={knowledgeByProblem.get(String(p.id))} />
                                 {ps?.wrong.slice(0, 3).map((w) => (
                                   <span key={w.answer} className="px-2 py-0.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg font-mono font-bold">{w.answer} ×{w.count}{w.type !== 'other' && <span className="font-sans font-semibold"> • {ERROR_INFO[w.type].label}</span>}</span>
                                 ))}
