@@ -76,7 +76,52 @@ const fmtSec = (ms: number | null | undefined) =>
 const recordBadge = (type: string | null | undefined) => {
   if (type === 'both') return { label: '🔥 คะแนน+เวลาใหม่', cls: 'bg-purple-100 text-purple-800' }
   if (type === 'time') return { label: '⚡ เวลาเร็วขึ้น', cls: 'bg-sky-100 text-sky-800' }
+  if (type === 'first') return { label: '🌟 พิชิตครั้งแรก', cls: 'bg-emerald-100 text-emerald-800' }
   return { label: '🏆 คะแนนสูงสุดใหม่', cls: 'bg-amber-100 text-amber-800' }
+}
+
+const fmtDay = (v: string | null | undefined) =>
+  v ? new Date(v + 'T00:00:00+07:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) : '-'
+
+const AWARD_LABEL: Record<string, string> = {
+  records: '🏆 นักทำลายสถิติ',
+  diligence: '🔥 ขยันฝึก',
+  improved: '📈 พัฒนาการดีเด่น',
+  rookie: '🌟 ดาวรุ่งผู้พิชิต',
+  custom: '🎁 รางวัลพิเศษ',
+}
+
+const REASON: Record<string, { label: string; cls: string }> = {
+  low_accuracy: { label: '🎯 ความแม่นยำต่ำ', cls: 'bg-rose-100 text-rose-800' },
+  declining: { label: '📉 กำลังถดถอย', cls: 'bg-amber-100 text-amber-800' },
+  guessing: { label: '🎲 สงสัยว่าเดา', cls: 'bg-purple-100 text-purple-800' },
+  inactive: { label: '💤 หายไปจากการฝึก', cls: 'bg-gray-200 text-gray-700' },
+}
+
+const heatCls = (acc: number | null | undefined) =>
+  acc == null
+    ? 'bg-gray-50 text-gray-300'
+    : acc >= 80
+      ? 'bg-emerald-200 text-emerald-900'
+      : acc >= 65
+        ? 'bg-lime-200 text-lime-900'
+        : acc >= 50
+          ? 'bg-amber-200 text-amber-900'
+          : 'bg-rose-300 text-rose-900'
+
+// ดาวน์โหลด CSV (มี BOM เพื่อให้ Excel เปิดภาษาไทยได้ถูกต้อง)
+const downloadCsv = (name: string, rows: (string | number | null | undefined)[][]) => {
+  const esc = (v: unknown) => {
+    const s = v == null ? '' : String(v)
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+  }
+  const blob = new Blob(['\ufeff' + rows.map((r) => r.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 function getLastSaturdayMs(nowMs: number) {
@@ -118,7 +163,7 @@ function buildAdvice(d: any, nowMs: number) {
   return out.sort((a, b) => order[a.tone] - order[b.tone])
 }
 
-function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
+function UserDetail({ d, p, nowMs }: { d: any; p?: any; nowMs: number }) {
   const advice = buildAdvice(d, nowMs)
   const topics: any[] = d.topics || []
   const byLevel: any[] = d.by_level || []
@@ -150,6 +195,25 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
 
   // ด่านที่มีประวัติทำลายสถิติ
   const stagesWithRecords = personalRecords.filter((st) => Array.isArray(st.records) && st.records.length > 0)
+
+  // ---- ข้อมูลพัฒนาการ/นิสัยการฝึก (จาก admin_monster_user_progress) ----
+  const pw: any[] = p?.weekly || []
+  const maxWk = Math.max(1, ...pw.map((w) => Number(w.answers) || 0))
+  const calMap: Record<string, any> = {}
+  ;(p?.calendar || []).forEach((c: any) => {
+    calMap[c.day] = c
+  })
+  const baseMs = nowMs || Date.now()
+  const calDays: string[] = Array.from({ length: 35 }, (_, i) => new Date(baseMs + 7 * 3600e3 - (34 - i) * 86400e3).toISOString().slice(0, 10))
+  const hb = p?.habits
+  const tips: string[] = []
+  if (hb) {
+    if ((hb.guess_rate ?? 0) >= 20) tips.push(`ตอบผิดเร็วมาก (ไม่ถึง 1.5 วิ) ${hb.guess_rate}% ของข้อทั้งหมด — น่าจะเดา แนะนำให้ชะลอและทวนคำตอบก่อนส่ง`)
+    if ((hb.timeout_rate ?? 0) >= 15) tips.push(`หมดเวลาโดยไม่ตอบ ${hb.timeout_rate}% — ลองลดระดับความยาก หรือฝึกความคล่องพื้นฐานก่อน`)
+    if (hb.avg_seconds_correct != null && hb.avg_seconds_wrong != null && Number(hb.avg_seconds_wrong) > Number(hb.avg_seconds_correct) * 1.6)
+      tips.push(`ข้อที่ตอบผิดใช้เวลานานกว่าข้อที่ถูกมาก (${hb.avg_seconds_wrong} วิ เทียบ ${hb.avg_seconds_correct} วิ) — เนื้อหาตรงนี้ยังไม่แน่น ควรทบทวนวิธีคิด`)
+  }
+  if (p && (p.streak_days ?? 0) >= 3) tips.push(`ฝึกต่อเนื่อง ${p.streak_days} วันติดกัน — ชมเชยเพื่อรักษานิสัยนี้`)
 
   return (
     <div className="space-y-5">
@@ -192,9 +256,126 @@ function UserDetail({ d, nowMs }: { d: any; nowMs: number }) {
         </div>
         <div className="rounded-2xl bg-amber-50 py-2.5 px-2">
           <p className="text-base font-black text-amber-700">{d.summary?.week_records ?? 0} ครั้ง</p>
-          <p className="text-[10px] font-bold text-gray-500">ทำลายสถิติรอบเสาร์นี้</p>
+          <p className="text-[10px] font-bold text-gray-500">ทำลายสถิติสัปดาห์นี้ (นับจากเสาร์)</p>
         </div>
       </div>
+
+
+      {/* พัฒนาการและนิสัยการฝึก */}
+      {p && (
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+          <p className="text-xs font-black text-gray-800">🌱 พัฒนาการและนิสัยการฝึก</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            <div className="rounded-xl bg-white py-2 px-1">
+              <p className="text-base font-black text-orange-600">{p.streak_days ?? 0} วัน</p>
+              <p className="text-[10px] font-bold text-gray-500">ฝึกต่อเนื่องตอนนี้ (สูงสุด {p.best_streak ?? 0})</p>
+            </div>
+            <div className="rounded-xl bg-white py-2 px-1">
+              <p className="text-base font-black text-indigo-600">{p.active_days_total ?? 0} วัน</p>
+              <p className="text-[10px] font-bold text-gray-500">วันที่เคยฝึกทั้งหมด</p>
+            </div>
+            <div className="rounded-xl bg-white py-2 px-1">
+              <p className="text-base font-black text-sky-600">
+                {p.habits?.avg_seconds_correct ?? '-'} / {p.habits?.avg_seconds_wrong ?? '-'} วิ
+              </p>
+              <p className="text-[10px] font-bold text-gray-500">เวลาเฉลี่ย ข้อถูก / ข้อผิด</p>
+            </div>
+            <div className="rounded-xl bg-white py-2 px-1">
+              <p className={`text-base font-black ${(p.habits?.guess_rate ?? 0) >= 20 ? 'text-rose-600' : 'text-emerald-600'}`}>{p.habits?.guess_rate ?? 0}%</p>
+              <p className="text-[10px] font-bold text-gray-500">ตอบผิดเร็ว (เสี่ยงเดา) • หมดเวลา {p.habits?.timeout_rate ?? 0}%</p>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[11px] font-black text-gray-600 mb-1">📆 ปฏิทินการฝึก 35 วันล่าสุด (สีเข้ม = ตอบมาก)</p>
+            <div className="grid grid-cols-7 gap-1 max-w-xs">
+              {calDays.map((day) => {
+                const c = calMap[day]
+                const n = Number(c?.answers || 0)
+                const acc = n > 0 ? Math.round((100 * Number(c.correct || 0)) / n) : null
+                return (
+                  <div
+                    key={day}
+                    title={`${fmtDay(day)} • ${n > 0 ? `${n} ข้อ แม่นยำ ${acc}%` : 'ไม่ได้ฝึก'}`}
+                    className={`h-6 rounded-md text-[9px] font-black flex items-center justify-center ${
+                      n === 0 ? 'bg-gray-100 text-gray-300' : n < 10 ? 'bg-emerald-100 text-emerald-800' : n < 30 ? 'bg-emerald-300 text-emerald-900' : 'bg-emerald-500 text-white'
+                    }`}
+                  >
+                    {Number(day.slice(8, 10))}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          {pw.length > 0 && (
+            <div>
+              <p className="text-[11px] font-black text-gray-600 mb-1">📈 8 สัปดาห์ล่าสุด (ความสูง = จำนวนข้อ, สี = ความแม่นยำ, 🏅 = ทำลายสถิติ)</p>
+              <div className="flex items-end gap-1.5">
+                {pw.map((w) => {
+                  const a = Number(w.answers) || 0
+                  return (
+                    <div key={w.week_start} className="flex-1 min-w-0 text-center" title={`สัปดาห์เริ่ม ${fmtDay(w.week_start)}`}>
+                      <p className="text-[9px] font-black text-gray-500">{w.accuracy != null ? `${w.accuracy}%` : '-'}</p>
+                      <div className="h-16 flex items-end justify-center">
+                        <div
+                          className={`w-full rounded-t-md ${a === 0 ? 'bg-gray-200' : (w.accuracy ?? 0) >= 75 ? 'bg-emerald-400' : (w.accuracy ?? 0) >= 50 ? 'bg-amber-400' : 'bg-rose-400'}`}
+                          style={{ height: `${Math.max(a === 0 ? 4 : 10, (a / maxWk) * 100)}%` }}
+                        />
+                      </div>
+                      <p className="text-[9px] font-bold text-gray-400">{new Date(w.week_start + 'T00:00:00+07:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}</p>
+                      <p className="text-[9px] font-black text-gray-600">
+                        {a}ข้อ{Number(w.records) > 0 ? ` 🏅${w.records}` : ''}
+                      </p>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {(p.topic_trend || []).filter((x: any) => x.n_now > 0).length > 0 && (
+            <div>
+              <p className="text-[11px] font-black text-gray-600 mb-1">🧭 แนวโน้มรายหัวข้อ (14 วันล่าสุด เทียบช่วงก่อนหน้า)</p>
+              <div className="flex flex-wrap gap-1.5">
+                {(p.topic_trend || [])
+                  .filter((x: any) => x.n_now > 0)
+                  .map((x: any) => (
+                    <span
+                      key={x.topic}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
+                        x.delta == null ? 'bg-gray-100 text-gray-600' : x.delta >= 5 ? 'bg-emerald-100 text-emerald-800' : x.delta <= -5 ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      {x.label} {x.acc_now ?? '-'}%{' '}
+                      {x.delta == null ? '(ข้อมูลยังน้อย)' : x.delta >= 5 ? `▲ +${x.delta}` : x.delta <= -5 ? `▼ ${x.delta}` : '▬ ทรงตัว'}
+                    </span>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {tips.length > 0 && (
+            <div className="rounded-xl bg-white border border-sky-100 p-3 space-y-1">
+              <p className="text-[11px] font-black text-sky-800">💡 ข้อสังเกตจากนิสัยการตอบ</p>
+              {tips.map((x, i) => (
+                <p key={i} className="text-[11px] font-bold text-gray-600">• {x}</p>
+              ))}
+            </div>
+          )}
+
+          {(p.awards || []).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-black text-gray-600">🎁 รางวัลที่เคยได้:</span>
+              {(p.awards || []).map((a: any, i: number) => (
+                <span key={i} className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black" title={a.note || ''}>
+                  {AWARD_LABEL[a.award_type] || a.award_type} • {fmtDay(a.week_start)}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ประวัติทำลายสถิติส่วนตัว 3 ครั้งล่าสุดของแต่ละเกม/ด่าน */}
       <div className="rounded-2xl bg-gradient-to-br from-amber-50/90 to-purple-50/70 border border-amber-200 p-4 space-y-3">
@@ -439,6 +620,21 @@ export default function AdminMonsterPage() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [nowMs, setNowMs] = useState(0)
 
+  // รางวัลประจำสัปดาห์ / ข้อมูลเชิงลึกห้อง / พัฒนาการรายบุคคล
+  const [weekOffset, setWeekOffset] = useState(-1)
+  const [weekly, setWeekly] = useState<any>(null)
+  const [weeklyLoading, setWeeklyLoading] = useState(false)
+  const [minDays, setMinDays] = useState('2')
+  const [minAnswers, setMinAnswers] = useState('30')
+  const [awardNote, setAwardNote] = useState('')
+  const [openStudent, setOpenStudent] = useState('')
+  const [history, setHistory] = useState<any>(null)
+  const [showHistory, setShowHistory] = useState(false)
+  const [insights, setInsights] = useState<any>(null)
+  const [insightsLoading, setInsightsLoading] = useState(false)
+  const [insightDays, setInsightDays] = useState(30)
+  const [progress, setProgress] = useState<any>(null)
+
   const showToast = (m: string) => {
     setToast(m)
     setTimeout(() => setToast(''), 3500)
@@ -662,12 +858,17 @@ export default function AdminMonsterPage() {
     if (!admin) return
     setDetailLoading(true)
     setDetail({ loading: true })
+    setProgress(null)
     try {
-      const { data, error } = await supabase.rpc('admin_monster_user_detail', { p_admin_id: admin.id, p_user_id: userId, p_days: d })
-      if (error) throw error
-      if (data?.ok) {
+      const [res, prog] = await Promise.all([
+        supabase.rpc('admin_monster_user_detail', { p_admin_id: admin.id, p_user_id: userId, p_days: d }),
+        Promise.resolve(supabase.rpc('admin_monster_user_progress', { p_admin_id: admin.id, p_user_id: userId })).catch(() => ({ data: null })),
+      ])
+      if (res.error) throw res.error
+      if (res.data?.ok) {
         setNowMs(Date.now())
-        setDetail(data)
+        setDetail(res.data)
+        setProgress((prog as any)?.data?.ok ? (prog as any).data : null)
       } else setDetail(null)
     } catch (err: any) {
       showToast('โหลดรายละเอียดไม่สำเร็จ: ' + (err?.message || ''))
@@ -676,6 +877,93 @@ export default function AdminMonsterPage() {
       setDetailLoading(false)
     }
   }
+
+  const loadWeekly = async (off = weekOffset, md = minDays, ma = minAnswers) => {
+    if (!admin) return
+    setWeeklyLoading(true)
+    try {
+      const { data, error } = await supabase.rpc('admin_monster_weekly_report', {
+        p_admin_id: admin.id,
+        p_week_offset: off,
+        p_min_days: Number(md) || 0,
+        p_min_answers: Number(ma) || 0,
+      })
+      if (error) throw error
+      if (data?.ok) {
+        setWeekly(data)
+        setNowMs(Date.now())
+      } else throw new Error(data?.error || 'load_failed')
+    } catch (err: any) {
+      showToast('โหลดรายงานรางวัลไม่สำเร็จ: ' + (err?.message || '') + ' (รัน monster_stats_v2.sql แล้วหรือยัง?)')
+    } finally {
+      setWeeklyLoading(false)
+    }
+  }
+
+  const loadHistory = async () => {
+    if (!admin) return
+    try {
+      const { data, error } = await supabase.rpc('admin_monster_awards_history', { p_admin_id: admin.id, p_weeks: 12 })
+      if (error) throw error
+      if (data?.ok) setHistory(data)
+    } catch (err: any) {
+      showToast('โหลดประวัติรางวัลไม่สำเร็จ: ' + (err?.message || ''))
+    }
+  }
+
+  const loadInsights = async (d = insightDays) => {
+    if (!admin) return
+    setInsightsLoading(true)
+    try {
+      const { data, error } = await supabase.rpc('admin_monster_class_insights', { p_admin_id: admin.id, p_days: d })
+      if (error) throw error
+      if (data?.ok) {
+        setInsights(data)
+        setNowMs(Date.now())
+      }
+    } catch (err: any) {
+      showToast('โหลดข้อมูลเชิงลึกไม่สำเร็จ: ' + (err?.message || '') + ' (รัน monster_stats_v2.sql แล้วหรือยัง?)')
+    } finally {
+      setInsightsLoading(false)
+    }
+  }
+
+  const awardOf = (userId: string, type: string) => (weekly?.awards || []).find((x: any) => x.user_id === userId && x.award_type === type)
+
+  const toggleAward = async (type: string, userId: string, points?: number | null, rank?: number | null) => {
+    if (!admin || !weekly) return
+    const given = !awardOf(userId, type)
+    setBusy('aw-' + type + userId)
+    try {
+      const { data, error } = await supabase.rpc('admin_monster_award_set', {
+        p_admin_id: admin.id,
+        p_week_start: weekly.week_start_date,
+        p_user_id: userId,
+        p_award_type: type,
+        p_given: given,
+        p_note: awardNote.trim() || null,
+        p_points: points ?? null,
+        p_rank: rank ?? null,
+      })
+      if (error) throw error
+      if (!data?.ok) throw new Error(data?.error || 'failed')
+      await loadWeekly(weekOffset)
+      if (history) loadHistory()
+      showToast(given ? '🎁 บันทึกการมอบรางวัลแล้ว' : 'ยกเลิกการมอบรางวัลแล้ว')
+    } catch (err: any) {
+      showToast('บันทึกไม่สำเร็จ: ' + (err?.message || ''))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // โหลดข้อมูลสถิติแบบเลื่อนโหลด เมื่อเปิดแท็บ/มุมมองนั้นครั้งแรก
+  useEffect(() => {
+    if (!admin || tab !== 'stats') return
+    if (statsView === 'saturday' && !weekly && !weeklyLoading) loadWeekly()
+    if (statsView === 'class' && !insights && !insightsLoading) loadInsights()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [admin, tab, statsView])
 
   const saveSettings = async () => {
     const data = await call(
@@ -700,26 +988,59 @@ export default function AdminMonsterPage() {
   }
 
   const inputCls = 'w-full px-3 py-2 rounded-xl border border-gray-200 text-sm font-bold outline-none focus:ring-2 focus:ring-purple-400 bg-white'
-  const weeklyRecords: any[] = stats?.weekly_records || []
-  const filteredWeeklyRecords = weeklyRecords.filter(
-    (w) => satGroupFilter === 'ALL' || (w.group_name || 'ทั่วไป') === satGroupFilter
-  )
-  const satStartText = stats?.saturday_window_start
-    ? new Date(stats.saturday_window_start).toLocaleDateString('th-TH', { dateStyle: 'medium' })
-    : new Date(getLastSaturdayMs(nowMs)).toLocaleDateString('th-TH', { dateStyle: 'medium' })
+  const weeklyStudents: any[] = weekly?.students || []
+  const rankedStudents = weeklyStudents.filter((w) => satGroupFilter === 'ALL' || (w.group_name || 'ทั่วไป') === satGroupFilter)
+  const weekRangeText = weekly ? `เสาร์ ${fmtDay(weekly.week_start_date)} – ศุกร์ ${fmtDay(weekly.week_end_date)}` : ''
+  const studentName = (id: string) => weeklyStudents.find((s) => s.user_id === id)?.display_name || id
+  const catMetric = (type: string, c: any) =>
+    type === 'records'
+      ? `ทำลายสถิติ ${c.metric} ด่าน (${c.extra} ครั้ง)`
+      : type === 'diligence'
+        ? `ฝึก ${c.metric} วัน • ตอบ ${c.extra} ข้อ`
+        : type === 'improved'
+          ? `แม่นยำ +${c.metric} จุด (เป็น ${c.extra}%)`
+          : `พิชิตด่านใหม่ ${c.metric} ด่าน`
 
-  const copySaturdaySummary = () => {
-    if (filteredWeeklyRecords.length === 0) return
-    const lines = [
-      `🏆 สรุปรายชื่อนักเรียนทำลายสถิติส่วนตัว (รอบวันเสาร์เริ่ม ${satStartText})`,
-      ...filteredWeeklyRecords.map((w, idx) => {
-        const bestRec = w.records?.[0]
-        const extra = bestRec ? ` | ล่าสุด: ${bestRec.stage_emoji || ''}${bestRec.stage_name} ${bestRec.score} แต้ม (${fmtSec(bestRec.duration_ms)})` : ''
-        return `${idx + 1}. ${w.display_name} (${w.group_name || 'ทั่วไป'}) — ทำลายสถิติ ${w.week_records} ครั้ง (${w.distinct_stages} ด่าน)${extra}`
-      }),
-    ]
+  const copyAnnouncement = () => {
+    if (!weekly) return
+    const lines: string[] = [`🎁 ประกาศรางวัลประจำสัปดาห์ (${weekRangeText})`, '']
+    for (const c of weekly.categories || []) {
+      const given = (weekly.awards || []).filter((x: any) => x.award_type === c.type)
+      const names = given.length ? given.map((x: any) => studentName(x.user_id)) : (c.candidates || []).slice(0, 1).map((x: any) => x.display_name)
+      if (names.length) lines.push(`${c.label}: ${names.join(', ')}${given.length ? '' : ' (ผู้เข้าชิงอันดับ 1)'}`)
+    }
+    lines.push('', '⭐ คะแนนขยัน 10 อันดับแรก')
+    weeklyStudents
+      .filter((s) => s.eligible)
+      .slice(0, 10)
+      .forEach((s, i) => lines.push(`${i + 1}. ${s.display_name} (${s.group_name || 'ทั่วไป'}) ${s.points} คะแนน — ฝึก ${s.practice_days} วัน, ทำลายสถิติ ${s.records} ครั้ง`))
     navigator.clipboard?.writeText(lines.join('\n'))
-    showToast('📋 คัดลอกรายชื่อประกาศรางวัลวันเสาร์แล้ว')
+    showToast('📋 คัดลอกประกาศรางวัลแล้ว')
+  }
+
+  const exportRanking = () => {
+    if (!weekly) return
+    const rows: (string | number | null | undefined)[][] = [
+      ['อันดับ', 'ชื่อ', 'กลุ่มเรียน', 'เลเวล', 'ถึงเกณฑ์', 'คะแนนขยัน', 'วันที่ฝึก', 'ข้อที่ตอบ', 'ความแม่นยำ%', 'ความแม่นยำสัปดาห์ก่อน%', 'ทำลายสถิติ(ครั้ง)', 'ด่านที่ทำลายสถิติ', 'พิชิตครั้งแรก', 'รางวัลที่ได้รับ'],
+    ]
+    weeklyStudents.forEach((s, i) =>
+      rows.push([
+        i + 1, s.display_name, s.group_name, s.level, s.eligible ? 'ใช่' : 'ไม่', s.points, s.practice_days, s.answers, s.accuracy, s.prev_accuracy,
+        s.records, s.record_stages, s.first_clears, (s.awards || []).map((a: any) => AWARD_LABEL[a.award_type] || a.award_type).join(' / '),
+      ])
+    )
+    downloadCsv(`รางวัลประจำสัปดาห์_${weekly.week_start_date}.csv`, rows)
+  }
+
+  const exportRecordLog = () => {
+    if (!weekly) return
+    const rows: (string | number | null | undefined)[][] = [['ชื่อ', 'กลุ่มเรียน', 'ด่าน', 'ชนิด', 'คะแนนที่ทำได้', 'คะแนนเดิม', 'เวลาที่ใช้(วินาที)', 'เวลาเดิม(วินาที)', 'วัน-เวลาที่ทำได้']]
+    weeklyStudents.forEach((s) =>
+      (s.top_records || []).forEach((r: any) =>
+        rows.push([s.display_name, s.group_name, `${r.stage_emoji || ''}${r.stage_name}`, recordBadge(r.record_type).label, r.score, r.prev_best_score, r.duration_ms != null ? (r.duration_ms / 1000).toFixed(1) : '', r.prev_best_ms != null ? (r.prev_best_ms / 1000).toFixed(1) : '', fmtDate(r.broken_at)])
+      )
+    )
+    downloadCsv(`บันทึกการทำลายสถิติ_${weekly.week_start_date}.csv`, rows)
   }
 
   return (
@@ -1093,9 +1414,9 @@ export default function AdminMonsterPage() {
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  ['saturday', '🎁 รางวัลวันเสาร์ (ทำลายสถิติ)'],
-                  ['class', '🏫 ภาพรวมห้อง'],
-                  ['users', '👤 รายบุคคล & ประวัติ 3 ครั้งล่าสุด'],
+                  ['saturday', '🎁 รางวัลประจำสัปดาห์'],
+                  ['class', '🏫 ภาพรวมห้อง & ควรช่วยใคร'],
+                  ['users', '👤 รายบุคคล & พัฒนาการ'],
                 ] as ['saturday' | 'class' | 'users', string][]
               ).map(([k, label]) => (
                 <button
@@ -1130,105 +1451,343 @@ export default function AdminMonsterPage() {
               )}
             </div>
 
-            {/* มุมมอง 1: รางวัลวันเสาร์ (ผู้ทำลายสถิติส่วนตัวประจำสัปดาห์) */}
+            {/* มุมมอง 1: รางวัลประจำสัปดาห์ (เสาร์–ศุกร์) */}
             {statsView === 'saturday' && (
-              <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-black text-gray-800">🏆 นักเรียนที่ทำลายสถิติส่วนตัว (รอบแจกรางวัลวันเสาร์)</h2>
-                    <p className="text-[11px] font-bold text-gray-500">
-                      นับตั้งแต่เสาร์ที่ {satStartText} ถึงปัจจุบัน • บันทึกวัน-เวลา คะแนน และเวลาที่ใช้ทุกครั้งที่ทำลายสถิติเดิมของตัวเอง
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={satGroupFilter}
-                      onChange={(e) => setSatGroupFilter(e.target.value)}
-                      className="px-3 py-2 rounded-xl border border-gray-200 text-xs font-bold bg-white cursor-pointer"
-                    >
-                      <option value="ALL">ทุกกลุ่มเรียน ({weeklyRecords.length} คน)</option>
-                      {Array.from(new Set(weeklyRecords.map((w) => w.group_name || 'ทั่วไป'))).sort().map((g) => (
-                        <option key={g as string} value={g as string}>
-                          {g as string}
-                        </option>
+              <div className="space-y-4">
+                <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-black text-gray-800">🎁 รางวัลประจำสัปดาห์ (แจกทุกวันเสาร์)</h2>
+                      <p className="text-[11px] font-bold text-gray-500">
+                        {weekly ? `รอบ ${weekRangeText}${weekly.is_current ? ' • สัปดาห์นี้ ยังไม่จบ ผลอาจเปลี่ยน' : ''}` : weeklyLoading ? '⏳ กำลังคำนวณ...' : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          [-1, 'รอบที่จบล่าสุด'],
+                          [0, 'สัปดาห์นี้'],
+                          [-2, '2 สัปดาห์ก่อน'],
+                          [-3, '3 สัปดาห์ก่อน'],
+                          [-4, '4 สัปดาห์ก่อน'],
+                        ] as [number, string][]
+                      ).map(([v, label]) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => {
+                            setWeekOffset(v)
+                            loadWeekly(v)
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-black border cursor-pointer ${
+                            weekOffset === v ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-600 border-gray-200 hover:border-amber-300'
+                          }`}
+                        >
+                          {label}
+                        </button>
                       ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={copySaturdaySummary}
-                      disabled={filteredWeeklyRecords.length === 0}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white text-xs font-black cursor-pointer"
-                    >
-                      📋 คัดลอกรายชื่อแจกรางวัล
-                    </button>
+                    </div>
                   </div>
+
+                  <details className="rounded-2xl bg-amber-50/70 border border-amber-100 px-4 py-2.5">
+                    <summary className="text-xs font-black text-amber-900 cursor-pointer">📏 เกณฑ์การให้รางวัลและวิธีคิดคะแนนขยัน</summary>
+                    <div className="mt-2 space-y-2 text-[11px] font-bold text-gray-600">
+                      <p>
+                        <span className="font-black text-gray-800">สิทธิ์เข้าชิง:</span> ฝึกอย่างน้อย{' '}
+                        <input value={minDays} onChange={(e) => setMinDays(e.target.value.replace(/\D/g, ''))} className="w-10 px-1 py-0.5 rounded border border-gray-300 text-center font-black" /> วัน
+                        และตอบอย่างน้อย{' '}
+                        <input value={minAnswers} onChange={(e) => setMinAnswers(e.target.value.replace(/\D/g, ''))} className="w-14 px-1 py-0.5 rounded border border-gray-300 text-center font-black" /> ข้อ ในสัปดาห์นั้น
+                        <button type="button" onClick={() => loadWeekly()} className="ml-2 px-2.5 py-1 rounded-lg bg-amber-500 text-white font-black cursor-pointer">
+                          คำนวณใหม่
+                        </button>
+                      </p>
+                      <p>
+                        <span className="font-black text-gray-800">คะแนนขยัน (เต็ม 195):</span> 10 ต่อวันที่ฝึก (สูงสุด 7 วัน) + 15 ต่อด่านที่ทำลายสถิติได้ (นับด่านละครั้ง สูงสุด 5 ด่าน) + 10 ต่อการพิชิตด่านใหม่ครั้งแรก (สูงสุด 3) + 20 ถ้าตอบ
+                        ≥ 50 ข้อและแม่นยำ ≥ 80%
+                      </p>
+                      <p>
+                        <span className="font-black text-gray-800">ทำไมนับด่านละครั้ง:</span> กันการเล่นด่านง่ายซ้ำๆ เพื่อทำลายสถิติเล็กๆ น้อยๆ สะสมแต้ม — รางวัลจะตกกับคนที่ฝึกหลากหลายและสม่ำเสมอ
+                      </p>
+                      <p>
+                        <span className="font-black text-gray-800">ทำลายสถิติ =</span> คะแนนสูงกว่าเดิมของตัวเองในด่านนั้น หรือเวลาเร็วกว่าเดิม (นับเฉพาะรอบที่ชนะ) ส่วนการชนะด่านนั้นครั้งแรกนับแยกเป็น "พิชิตครั้งแรก"
+                      </p>
+                    </div>
+                  </details>
                 </div>
 
-                {filteredWeeklyRecords.length === 0 ? (
-                  <div className="rounded-2xl bg-gray-50 border border-gray-100 p-8 text-center space-y-1">
-                    <p className="text-2xl">🌱</p>
-                    <p className="text-sm font-black text-gray-700">ยังไม่มีนักเรียนทำลายสถิติในรอบสัปดาห์นี้</p>
-                    <p className="text-xs font-bold text-gray-400">เมื่อเด็กเล่นชนะและทำคะแนนหรือเวลาดีกว่าเดิม รายชื่อจะขึ้นอัตโนมัติที่นี่</p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {filteredWeeklyRecords.map((w: any, idx: number) => (
-                      <div key={w.user_id} className="rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50/60 via-white to-purple-50/40 p-4 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-7 h-7 rounded-full bg-amber-400 text-amber-950 font-black text-xs flex items-center justify-center shrink-0">
-                              {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}
-                            </span>
+                {weeklyLoading && !weekly && <p className="text-center text-xs font-bold text-gray-400 py-8">⏳ กำลังคำนวณรางวัล...</p>}
+
+                {weekly && (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+                      {[
+                        ['นักเรียนที่ฝึก', `${weekly.summary?.active_students ?? 0}/${weekly.summary?.total_students ?? 0}`, weekly.summary?.prev_active != null ? `สัปดาห์ก่อน ${weekly.summary.prev_active} คน` : ''],
+                        ['ข้อที่ตอบรวม', weekly.summary?.answers ?? 0, `สัปดาห์ก่อน ${weekly.summary?.prev_answers ?? 0}`],
+                        ['ความแม่นยำรวม', weekly.summary?.accuracy != null ? `${weekly.summary.accuracy}%` : '-', ''],
+                        ['ทำลายสถิติรวม', `${weekly.summary?.records ?? 0} ครั้ง`, `พิชิตใหม่ ${weekly.summary?.first_clears ?? 0} ด่าน`],
+                        ['ถึงเกณฑ์ชิงรางวัล', `${weekly.summary?.eligible_students ?? 0} คน`, ''],
+                      ].map(([l, v, sub]) => (
+                        <div key={l as string} className="rounded-2xl bg-white/95 border border-purple-100 py-2.5 px-1">
+                          <p className="text-lg font-black text-purple-700">{v as any}</p>
+                          <p className="text-[10px] font-bold text-gray-500">{l}</p>
+                          {sub ? <p className="text-[9px] font-bold text-gray-400">{sub as string}</p> : null}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-black text-gray-800">🏅 ผู้เข้าชิงรางวัล (แนะนำอัตโนมัติ — ผู้ใหญ่เป็นผู้ตัดสินสุดท้าย)</h3>
+                        <input
+                          value={awardNote}
+                          onChange={(e) => setAwardNote(e.target.value)}
+                          placeholder="ของรางวัล/หมายเหตุ เช่น สติกเกอร์ทอง (ถ้ามี)"
+                          className="w-full sm:w-72 px-3 py-1.5 rounded-xl border border-gray-200 text-xs font-bold outline-none focus:ring-2 focus:ring-amber-300"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {(weekly.categories || []).map((c: any) => (
+                          <div key={c.type} className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/60 to-white p-3.5 space-y-2">
                             <div>
-                              <p className="text-sm font-black text-gray-800">
-                                {w.display_name}{' '}
-                                <span className="text-[11px] font-bold text-gray-500">({w.group_name || 'ทั่วไป'} • Lv.{w.level})</span>
-                              </p>
-                              <p className="text-[11px] font-bold text-amber-800">
-                                ทำลายสถิติทั้งหมด <span className="font-black">{w.week_records} ครั้ง</span> ใน {w.distinct_stages} ด่าน • ล่าสุด {fmtDate(w.latest_broken_at)}
-                              </p>
+                              <p className="text-sm font-black text-gray-800">{c.label}</p>
+                              <p className="text-[10px] font-bold text-gray-500">{c.rule}</p>
                             </div>
+                            {(c.candidates || []).length === 0 ? (
+                              <p className="text-[11px] font-bold text-gray-400 py-2">ยังไม่มีผู้เข้าชิงที่ถึงเกณฑ์ในสัปดาห์นี้</p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {(c.candidates || []).map((cand: any) => {
+                                  const got = awardOf(cand.user_id, c.type)
+                                  return (
+                                    <div key={cand.user_id} className="flex items-center justify-between gap-2 rounded-xl bg-white border border-gray-100 px-2.5 py-1.5">
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-black text-gray-800 truncate">
+                                          {cand.rk === 1 ? '🥇' : cand.rk === 2 ? '🥈' : '🥉'} {cand.display_name}{' '}
+                                          <span className="text-[10px] font-bold text-gray-400">({cand.group_name || 'ทั่วไป'})</span>
+                                        </p>
+                                        <p className="text-[10px] font-bold text-gray-500">{catMetric(c.type, cand)}</p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={busy === 'aw-' + c.type + cand.user_id}
+                                        onClick={() => toggleAward(c.type, cand.user_id, cand.points, cand.rk)}
+                                        className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50 ${
+                                          got ? 'bg-emerald-500 text-white' : 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                                        }`}
+                                        title={got?.note ? `หมายเหตุ: ${got.note}` : ''}
+                                      >
+                                        {got ? '✓ มอบแล้ว' : '🎁 มอบรางวัล'}
+                                      </button>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setStatsView('users')
-                              if (userList.length === 0) loadUsers()
-                              openDetail(w.user_id)
-                            }}
-                            className="px-3 py-1.5 rounded-xl bg-purple-100 hover:bg-purple-200 text-purple-800 text-[11px] font-black cursor-pointer"
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-black text-gray-800">⭐ อันดับคะแนนขยัน และบันทึกการทำลายสถิติ</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={satGroupFilter}
+                            onChange={(e) => setSatGroupFilter(e.target.value)}
+                            className="px-3 py-1.5 rounded-xl border border-gray-200 text-xs font-bold bg-white cursor-pointer"
                           >
-                            ดูประวัติ 3 ครั้งล่าสุดรายด่าน →
+                            <option value="ALL">ทุกกลุ่มเรียน ({weeklyStudents.length} คน)</option>
+                            {Array.from(new Set(weeklyStudents.map((w) => w.group_name || 'ทั่วไป')))
+                              .sort()
+                              .map((g) => (
+                                <option key={g as string} value={g as string}>
+                                  {g as string}
+                                </option>
+                              ))}
+                          </select>
+                          <button type="button" onClick={copyAnnouncement} className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black cursor-pointer">
+                            📋 คัดลอกประกาศ
+                          </button>
+                          <button type="button" onClick={exportRanking} className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-black cursor-pointer">
+                            ⬇️ CSV อันดับ
+                          </button>
+                          <button type="button" onClick={exportRecordLog} className="px-3 py-1.5 rounded-xl bg-purple-500 hover:bg-purple-600 text-white text-xs font-black cursor-pointer">
+                            ⬇️ CSV บันทึกสถิติ
                           </button>
                         </div>
+                      </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                          {(w.records || []).slice(0, 6).map((rec: any, rIdx: number) => {
-                            const badge = recordBadge(rec.record_type)
+                      {rankedStudents.length === 0 ? (
+                        <div className="rounded-2xl bg-gray-50 border border-gray-100 p-8 text-center space-y-1">
+                          <p className="text-2xl">🌱</p>
+                          <p className="text-sm font-black text-gray-700">ยังไม่มีนักเรียนฝึกในรอบนี้</p>
+                          <p className="text-xs font-bold text-gray-400">เมื่อเด็กเล่นและตอบคำถาม ข้อมูลจะขึ้นอัตโนมัติที่นี่</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {rankedStudents.map((s: any, idx: number) => {
+                            const open = openStudent === s.user_id
+                            const custom = awardOf(s.user_id, 'custom')
                             return (
-                              <div key={rec.id ?? rIdx} className="rounded-xl bg-white border border-gray-100 px-3 py-2 text-[11px] space-y-1">
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="font-black text-gray-800 truncate">
-                                    {rec.stage_emoji || '👹'} {rec.stage_name}
-                                  </span>
-                                  <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-black shrink-0 ${badge.cls}`}>
-                                    {badge.label}
-                                  </span>
+                              <div key={s.user_id} className={`rounded-2xl border p-3 space-y-2 ${s.eligible ? 'border-amber-200 bg-amber-50/40' : 'border-gray-100 bg-gray-50/60'}`}>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="w-7 h-7 rounded-full bg-white border border-amber-200 text-[11px] font-black flex items-center justify-center shrink-0">
+                                      {s.eligible ? (idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1) : '–'}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-black text-gray-800 truncate">
+                                        {s.display_name} <span className="text-[11px] font-bold text-gray-400">({s.group_name || 'ทั่วไป'} • Lv.{s.level})</span>
+                                      </p>
+                                      <div className="flex flex-wrap gap-1 mt-0.5">
+                                        <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-black">📆 {s.practice_days}/7 วัน</span>
+                                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${accColor(s.accuracy)}`}>
+                                          ✍️ {s.answers} ข้อ • {s.accuracy ?? '-'}%
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black">
+                                          🏅 {s.records} ครั้ง/{s.record_stages} ด่าน
+                                        </span>
+                                        {s.first_clears > 0 && <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">🌟 พิชิตใหม่ {s.first_clears}</span>}
+                                        {s.acc_delta != null && s.acc_delta !== 0 && (
+                                          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${s.acc_delta > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                            {s.acc_delta > 0 ? '▲' : '▼'} {Math.abs(s.acc_delta)} จุดจากสัปดาห์ก่อน
+                                          </span>
+                                        )}
+                                        {(s.awards || []).map((a: any, i: number) => (
+                                          <span key={i} className="px-1.5 py-0.5 rounded-full bg-yellow-200 text-yellow-900 text-[10px] font-black">
+                                            {AWARD_LABEL[a.award_type] || a.award_type}
+                                          </span>
+                                        ))}
+                                      </div>
+                                      {!s.eligible && (
+                                        <p className="text-[10px] font-bold text-gray-400 mt-0.5">
+                                          ยังไม่ถึงเกณฑ์ (ฝึก {s.practice_days}/{weekly.params?.min_days} วัน, ตอบ {s.answers}/{weekly.params?.min_answers} ข้อ)
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <div className="text-right" title={`วันฝึก ${s.pts_days} + ทำลายสถิติ ${s.pts_records} + พิชิตใหม่ ${s.pts_first} + แม่นยำ ${s.pts_acc}`}>
+                                      <p className="text-lg font-black text-amber-700 leading-none">{s.points}</p>
+                                      <p className="text-[9px] font-bold text-gray-400">คะแนนขยัน</p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setOpenStudent(open ? '' : s.user_id)}
+                                      className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[10px] font-black text-amber-800 cursor-pointer"
+                                    >
+                                      {open ? 'ซ่อน' : 'ดูบันทึกสถิติ'}
+                                    </button>
+                                  </div>
                                 </div>
-                                <p className="font-extrabold text-indigo-700">
-                                  🏅 {rec.score} แต้ม • ⏱️ {fmtSec(rec.duration_ms)}
-                                  {rec.prev_best_score != null && (
-                                    <span className="text-[10px] font-bold text-gray-400"> (เดิม {rec.prev_best_score})</span>
-                                  )}
-                                </p>
-                                <p className="text-[10px] font-bold text-gray-500">🗓️ {fmtDate(rec.broken_at)}</p>
+
+                                {open && (
+                                  <div className="space-y-2">
+                                    <p className="text-[10px] font-bold text-gray-500">
+                                      ที่มาของคะแนน: วันฝึก {s.pts_days} + ทำลายสถิติ {s.pts_records} + พิชิตด่านใหม่ {s.pts_first} + แม่นยำสูง {s.pts_acc}
+                                    </p>
+                                    {(s.top_records || []).length === 0 ? (
+                                      <p className="text-[11px] font-bold text-gray-400">ไม่มีการทำลายสถิติในสัปดาห์นี้</p>
+                                    ) : (
+                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                        {(s.top_records || []).slice(0, 3).map((rec: any, i: number) => {
+                                          const badge = recordBadge(rec.record_type)
+                                          return (
+                                            <div key={i} className="rounded-xl bg-white border border-amber-100 p-2.5 text-[11px] space-y-0.5">
+                                              <div className="flex items-center justify-between gap-1">
+                                                <span className="font-black text-gray-800 truncate">
+                                                  {rec.stage_emoji || '👹'} {rec.stage_name}
+                                                </span>
+                                                <span className={`px-1.5 rounded-full text-[9px] font-black shrink-0 ${badge.cls}`}>{badge.label}</span>
+                                              </div>
+                                              <p className="font-extrabold text-indigo-700">
+                                                🏅 {rec.score} แต้ม • ⏱️ {fmtSec(rec.duration_ms)}
+                                                {rec.prev_best_score != null && <span className="text-[10px] font-bold text-gray-400"> (เดิม {rec.prev_best_score} แต้ม / {fmtSec(rec.prev_best_ms)})</span>}
+                                              </p>
+                                              <p className="text-[10px] font-bold text-gray-500">🗓️ {fmtDate(rec.broken_at)}</p>
+                                            </div>
+                                          )
+                                        })}
+                                      </div>
+                                    )}
+                                    <div className="flex flex-wrap gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={busy === 'aw-custom' + s.user_id}
+                                        onClick={() => toggleAward('custom', s.user_id, s.points, null)}
+                                        className={`px-3 py-1.5 rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50 ${custom ? 'bg-emerald-500 text-white' : 'bg-white border border-amber-200 text-amber-800'}`}
+                                      >
+                                        {custom ? '✓ มอบรางวัลพิเศษแล้ว' : '🎁 มอบรางวัลพิเศษ (ตามดุลยพินิจ)'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setStatsView('users')
+                                          if (userList.length === 0) loadUsers()
+                                          openDetail(s.user_id)
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-800 text-[11px] font-black cursor-pointer"
+                                      >
+                                        ดูวิเคราะห์รายบุคคล →
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )
                           })}
                         </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-black text-gray-800">📜 ประวัติผู้ได้รับรางวัลย้อนหลัง</h3>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !showHistory
+                            setShowHistory(next)
+                            if (next && !history) loadHistory()
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-purple-100 hover:bg-purple-200 text-purple-800 text-xs font-black cursor-pointer"
+                        >
+                          {showHistory ? 'ซ่อน' : 'แสดง 12 สัปดาห์ล่าสุด'}
+                        </button>
                       </div>
-                    ))}
-                  </div>
+                      {showHistory &&
+                        (!history ? (
+                          <p className="text-[11px] font-bold text-gray-400">⏳ กำลังโหลด...</p>
+                        ) : (history.weeks || []).length === 0 ? (
+                          <p className="text-[11px] font-bold text-gray-400">ยังไม่เคยบันทึกการมอบรางวัล</p>
+                        ) : (
+                          <div className="space-y-3">
+                            {(history.totals || []).length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                <span className="text-[11px] font-black text-gray-600">ได้รางวัลสะสมมากสุด:</span>
+                                {(history.totals || []).slice(0, 5).map((x: any) => (
+                                  <span key={x.user_id} className="px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-900 text-[10px] font-black">
+                                    {x.name} × {x.n}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {(history.weeks || []).map((w: any) => (
+                              <div key={w.week_start} className="rounded-2xl border border-gray-100 bg-gray-50/70 p-3 space-y-1">
+                                <p className="text-[11px] font-black text-gray-700">รอบเสาร์ {fmtDay(w.week_start)}</p>
+                                {(w.awards || []).map((a: any, i: number) => (
+                                  <p key={i} className="text-[11px] font-bold text-gray-600">
+                                    {AWARD_LABEL[a.award_type] || a.award_type} — <span className="font-black text-gray-800">{a.name}</span> ({a.group_name || 'ทั่วไป'})
+                                    {a.note ? ` • ${a.note}` : ''}
+                                  </p>
+                                ))}
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -1277,6 +1836,241 @@ export default function AdminMonsterPage() {
                   </>
                 ) : (
                   <p className="text-[11px] font-bold text-gray-400">ยังไม่มีข้อมูล</p>
+                )}
+              </div>
+            )}
+
+            {/* มุมมอง 2 (ต่อ): ข้อมูลเชิงลึกสำหรับครู */}
+            {statsView === 'class' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-black text-gray-800">🔎 ข้อมูลเชิงลึกเพื่อพัฒนาการเรียนรู้</h2>
+                  <select
+                    value={insightDays}
+                    onChange={(e) => {
+                      const v = Number(e.target.value)
+                      setInsightDays(v)
+                      loadInsights(v)
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-gray-200 text-xs font-bold bg-white cursor-pointer"
+                  >
+                    <option value={7}>7 วันล่าสุด</option>
+                    <option value={30}>30 วันล่าสุด</option>
+                    <option value={90}>90 วันล่าสุด</option>
+                  </select>
+                </div>
+                {insightsLoading && !insights && <p className="text-center text-xs font-bold text-gray-400 py-6">⏳ กำลังวิเคราะห์...</p>}
+                {insights && (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                      {[
+                        ['นักเรียนทั้งหมด', insights.engagement?.total_students ?? 0, 'bg-purple-50 text-purple-700'],
+                        ['ฝึกในช่วงนี้', insights.engagement?.active_students ?? 0, 'bg-emerald-50 text-emerald-700'],
+                        ['ไม่ได้ฝึกเกิน 7 วัน', insights.engagement?.inactive_7d ?? 0, 'bg-gray-100 text-gray-700'],
+                        ['ควรช่วยเหลือ', new Set((insights.attention || []).map((x: any) => x.user_id)).size, 'bg-rose-50 text-rose-700'],
+                      ].map(([l, v, cls]) => (
+                        <div key={l as string} className={`rounded-2xl py-2.5 px-1 ${cls}`}>
+                          <p className="text-lg font-black">{v as any}</p>
+                          <p className="text-[10px] font-bold text-gray-500">{l}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    {(insights.engagement?.daily || []).length > 0 && (
+                      <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-2">
+                        <h3 className="text-xs font-black text-gray-700">📈 การมีส่วนร่วมรายวัน (ความสูง = จำนวนข้อที่ตอบ, สี = ความแม่นยำ)</h3>
+                        <div className="flex items-end gap-[3px] h-24 overflow-x-auto">
+                          {(() => {
+                            const dd: any[] = insights.engagement.daily
+                            const mx = Math.max(1, ...dd.map((x) => Number(x.answers)))
+                            return dd.map((x) => (
+                              <div
+                                key={x.day}
+                                title={`${fmtDay(x.day)} • ${x.active} คน • ${x.answers} ข้อ • แม่นยำ ${x.accuracy}%`}
+                                className={`flex-1 min-w-[6px] rounded-t ${x.accuracy >= 75 ? 'bg-emerald-400' : x.accuracy >= 50 ? 'bg-amber-400' : 'bg-rose-400'}`}
+                                style={{ height: `${Math.max(6, (Number(x.answers) / mx) * 100)}%` }}
+                              />
+                            ))
+                          })()}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-3">
+                      <h3 className="text-xs font-black text-gray-700">🚨 นักเรียนที่ควรช่วยเหลือ ({(insights.attention || []).length} รายการ)</h3>
+                      {(insights.attention || []).length === 0 ? (
+                        <p className="text-[11px] font-bold text-emerald-600">🎉 ไม่พบนักเรียนที่ต้องเฝ้าระวังในช่วงนี้</p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-80 overflow-y-auto pr-1">
+                          {(insights.attention || []).map((x: any, i: number) => {
+                            const r = REASON[x.reason] || { label: x.reason, cls: 'bg-gray-100 text-gray-700' }
+                            return (
+                              <button
+                                key={x.user_id + x.reason + i}
+                                type="button"
+                                onClick={() => {
+                                  setStatsView('users')
+                                  if (userList.length === 0) loadUsers()
+                                  openDetail(x.user_id)
+                                }}
+                                className="w-full text-left flex flex-wrap items-center gap-2 rounded-xl border border-gray-100 bg-gray-50 hover:border-purple-200 px-3 py-1.5 cursor-pointer"
+                              >
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${r.cls}`}>{r.label}</span>
+                                <span className="text-xs font-black text-gray-800">{x.name}</span>
+                                <span className="text-[10px] font-bold text-gray-400">({x.group_name})</span>
+                                <span className="text-[11px] font-bold text-gray-500">{x.detail}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-3">
+                      <h3 className="text-xs font-black text-gray-700">🧠 ความเข้าใจรายหัวข้อ (เรียงจากอ่อนที่สุด) — จำนวนคนที่เชี่ยวชาญ/กำลังพัฒนา/ยังสะดุด</h3>
+                      {(insights.topics || []).length === 0 ? (
+                        <p className="text-[11px] font-bold text-gray-400">ยังไม่มีข้อมูลพอ</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {(insights.topics || []).map((t2: any) => {
+                            const tot = Math.max(1, Number(t2.mastered) + Number(t2.developing) + Number(t2.struggling))
+                            return (
+                              <div key={t2.topic} className="space-y-0.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-black text-gray-700 truncate">{t2.label}</span>
+                                  <span className="text-[10px] font-bold text-gray-500 shrink-0">
+                                    แม่นยำ {t2.accuracy}% • {t2.attempts} ข้อ • {t2.students} คน • {t2.avg_seconds} วิ/ข้อ
+                                  </span>
+                                </div>
+                                <div className="flex h-3 rounded-full overflow-hidden bg-gray-100" title={`เชี่ยวชาญ ${t2.mastered} • กำลังพัฒนา ${t2.developing} • ยังสะดุด ${t2.struggling}`}>
+                                  <div className="bg-emerald-500" style={{ width: `${(Number(t2.mastered) / tot) * 100}%` }} />
+                                  <div className="bg-amber-400" style={{ width: `${(Number(t2.developing) / tot) * 100}%` }} />
+                                  <div className="bg-rose-500" style={{ width: `${(Number(t2.struggling) / tot) * 100}%` }} />
+                                </div>
+                                <p className="text-[10px] font-bold text-gray-400">
+                                  🟢 {t2.mastered} เชี่ยวชาญ (≥80%) • 🟡 {t2.developing} กำลังพัฒนา • 🔴 {t2.struggling} ยังสะดุด (&lt;50%) — นับเฉพาะคนที่ตอบหัวข้อนี้ ≥ 5 ข้อ
+                                </p>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {(insights.heatmap || []).length > 0 && (
+                      <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-2">
+                        <h3 className="text-xs font-black text-gray-700">🧱 แผนที่ความยาก: ความแม่นยำของห้อง แยกหัวข้อ × ระดับ (ดูว่าห้องเริ่มสะดุดที่ระดับไหน)</h3>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px] font-bold">
+                            <thead>
+                              <tr className="text-gray-500">
+                                <th className="text-left py-1 pr-2">หัวข้อ</th>
+                                {[1, 2, 3, 4, 5].map((lv) => (
+                                  <th key={lv} className="px-1 text-center">
+                                    ระดับ {lv}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {Array.from(new Set((insights.heatmap || []).map((h: any) => h.topic))).map((tp) => {
+                                const rows = (insights.heatmap || []).filter((h: any) => h.topic === tp)
+                                return (
+                                  <tr key={tp as string}>
+                                    <td className="py-1 pr-2 text-gray-700 font-black">{rows[0]?.label}</td>
+                                    {[1, 2, 3, 4, 5].map((lv) => {
+                                      const c = rows.find((h: any) => h.level === lv)
+                                      return (
+                                        <td key={lv} className="px-1 py-1">
+                                          <div className={`rounded-lg text-center py-1 ${heatCls(c?.accuracy)}`} title={c ? `${c.attempts} ข้อ` : 'ไม่มีข้อมูล'}>
+                                            {c ? `${c.accuracy}%` : '–'}
+                                          </div>
+                                        </td>
+                                      )
+                                    })}
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-2">
+                      <h3 className="text-xs font-black text-gray-700">❓ โจทย์ที่ผิดบ่อยที่สุด 10 อันดับ (ควรนำไปสอนซ้ำในห้อง)</h3>
+                      {(insights.hard_questions || []).length === 0 ? (
+                        <p className="text-[11px] font-bold text-gray-400">ยังไม่มีโจทย์ที่ถูกตอบซ้ำมากพอ (ต้องมีคนตอบ ≥ 5 ครั้งและผิด ≥ 3 ครั้ง)</p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px] font-bold text-gray-700">
+                            <thead>
+                              <tr className="text-gray-400 text-left">
+                                <th className="py-1">โจทย์</th>
+                                <th>เฉลย</th>
+                                <th>คำตอบผิดที่พบบ่อย</th>
+                                <th className="text-right">ผิด</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(insights.hard_questions || []).map((q: any, i: number) => (
+                                <tr key={i} className="border-t border-gray-100">
+                                  <td className="py-1.5 pr-2">
+                                    <span className="text-[9px] text-purple-500 font-black">{q.topic}</span>
+                                    <br />
+                                    {q.question}
+                                  </td>
+                                  <td className="pr-2 text-emerald-700 font-black">{q.correct_answer}</td>
+                                  <td className="pr-2 text-rose-600">{q.top_wrong ?? '-'}</td>
+                                  <td className="text-right font-black text-rose-600">
+                                    {q.wrong_rate}% <span className="text-gray-400">({q.wrong}/{q.attempts})</span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {(insights.stages || []).length > 0 && (
+                      <div className="rounded-3xl bg-white/95 border border-purple-100 p-5 space-y-2">
+                        <h3 className="text-xs font-black text-gray-700">🏹 ภาพรวมรายด่าน (ด่านที่อัตราชนะต่ำ = อาจยากเกินไป ควรปรับระดับ/หัวข้อ)</h3>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px] font-bold text-gray-700">
+                            <thead>
+                              <tr className="text-gray-400 text-left">
+                                <th className="py-1">ด่าน</th>
+                                <th className="text-right">ผู้เล่น</th>
+                                <th className="text-right">เล่นจบ</th>
+                                <th className="text-right">อัตราชนะ</th>
+                                <th className="text-right">ผิดเฉลี่ย (รอบชนะ)</th>
+                                <th className="text-right">เวลาเฉลี่ย (รอบชนะ)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(insights.stages || []).map((s: any) => (
+                                <tr key={s.stage_id} className="border-t border-gray-100">
+                                  <td className="py-1.5 font-black">
+                                    {s.emoji} {s.name}
+                                  </td>
+                                  <td className="text-right">{s.players}</td>
+                                  <td className="text-right">{s.runs}</td>
+                                  <td className="text-right">
+                                    <span className={`px-1.5 py-0.5 rounded-full ${s.win_rate == null ? 'bg-gray-100 text-gray-400' : s.win_rate >= 60 ? 'bg-emerald-100 text-emerald-800' : s.win_rate >= 35 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}`}>
+                                      {s.win_rate != null ? `${s.win_rate}%` : '-'}
+                                    </span>
+                                  </td>
+                                  <td className="text-right">{s.avg_wrong_win ?? '-'}</td>
+                                  <td className="text-right">{s.avg_win_seconds != null ? `${s.avg_win_seconds} วิ` : '-'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -1361,7 +2155,7 @@ export default function AdminMonsterPage() {
                 <div className="lg:col-span-3 rounded-3xl bg-white/95 border border-purple-100 p-5">
                   {!detail && <p className="text-center text-sm font-bold text-gray-400 py-16">เลือกนักเรียนทางซ้ายเพื่อดูการวิเคราะห์รายบุคคลและสถิติ 3 ครั้งล่าสุด</p>}
                   {detail?.loading && detailLoading && <p className="text-center text-sm font-bold text-gray-400 py-16">⏳ กำลังวิเคราะห์...</p>}
-                  {detail && !detail.loading && <UserDetail d={detail} nowMs={nowMs} />}
+                  {detail && !detail.loading && <UserDetail d={detail} p={progress} nowMs={nowMs} />}
                 </div>
               </div>
             )}
