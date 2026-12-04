@@ -21,6 +21,11 @@
  *  - มุมมองระดับชั้นเดียว → โชว์หัวข้อของชั้นนั้น
  *  - มุมมอง "ทุกระดับชั้น" → โชว์รวม เช่น "ป.4 เศษส่วน • ป.5 ทศนิยม"
  *  - ไม่ตั้ง = ใช้ problem_sets.week_topic (ของเดิม) หรือ "สัปดาห์ที่ N"
+ *
+ * โหมด readOnly (หน้าผู้ปกครอง ไม่ต้องล็อกอิน — ดู app/parent/page.tsx):
+ *  - ไม่มีตัวละครผู้เล่น / ปุ่ม "ไปด่านของฉัน" / ปุ่มแอดมิน / สถานะส่วนตัว (ค้าง, ทำครึ่งทาง)
+ *  - โชว์ "ใครพิชิตแต่ละด่านแล้ว" ผ่านรูปกลมข้างด่าน + จำนวนคนใต้ด่าน + แถวเส้นชัย + อันดับประจำสัปดาห์
+ *  - highlightId = เด็กที่ผู้ปกครองติดตาม (กรอบสีชมพู ยืนหน้าสุดของกลุ่ม)
  */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -49,6 +54,10 @@ type Props = {
   selectedGroup?: string
   /** แอดมินบันทึกหัวข้อของสัปดาห์หนึ่ง { ระดับชั้น: หัวข้อ } (ว่าง = ลบ) คืน true = สำเร็จ */
   onSaveWeekTopics?: (weekStart: string, topics: Record<string, string>) => Promise<boolean> | boolean | void
+  /** โหมดดูอย่างเดียว (หน้าผู้ปกครอง): student เป็น null ได้, completions ไม่ต้องส่ง */
+  readOnly?: boolean
+  /** โหมดดูอย่างเดียว: id ของนักเรียนที่ผู้ปกครองติดตามอยู่ (ไฮไลต์กรอบชมพู) */
+  highlightId?: string | null
 }
 
 // ───────────── วัน / สัปดาห์ (เสาร์ = วันแรกของสัปดาห์) ─────────────
@@ -151,7 +160,9 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
   )
 }
 
-export default function HomeworkMap({ sets, completions, completionsBySet, student, todayStr, isAdmin, renderCard, weekTopics = {}, groups = [], selectedGroup = 'all', onSaveWeekTopics }: Props) {
+export default function HomeworkMap({ sets, completions, completionsBySet, student, todayStr, isAdmin, renderCard, weekTopics = {}, groups = [], selectedGroup = 'all', onSaveWeekTopics, readOnly = false, highlightId = null }: Props) {
+  // กรอบสีชมพู: โหมดปกติ = ตัวเราเอง / โหมดดูอย่างเดียว = เด็กที่ผู้ปกครองติดตาม
+  const meId: string | undefined = (readOnly ? highlightId : student?.id) || undefined
   // ───────────── จัดชุดโจทย์เป็นสัปดาห์ ─────────────
   // หัวข้อสัปดาห์ตามชั้นที่กำลังดู
   const topicFor = (start: string, items: Item[]) => {
@@ -183,7 +194,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
         })
         const items: Item[] = sorted.map((set) => {
-          const comp = completions[set.id] || EMPTY
+          const comp = readOnly ? EMPTY : completions[set.id] || EMPTY
           const perfect = comp.total > 0 && comp.score >= comp.total
           const date = getSetDate(set)
           const optional = !!set.is_optional
@@ -194,7 +205,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
             inProgress: comp.score > 0 && !perfect,
             date,
             optional,
-            overdue: !optional && !perfect && !!todayStr && date < todayStr,
+            overdue: !readOnly && !optional && !perfect && !!todayStr && date < todayStr,
             isToday: date === todayStr,
             future: !!todayStr && date > todayStr,
           }
@@ -217,7 +228,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         }
       })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sets, completions, todayStr, weekTopics, selectedGroup, groups])
+  }, [sets, completions, todayStr, weekTopics, selectedGroup, groups, readOnly])
 
   // สัปดาห์ที่เปิดอยู่: สัปดาห์ปัจจุบัน → (ถ้าไม่มี) สัปดาห์เก่าสุดที่ยังค้าง → สัปดาห์หน้า → สัปดาห์ล่าสุด
   const defaultStart = useMemo(() => {
@@ -417,11 +428,14 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
 
   // วาดด่านหนึ่งด่าน (ใช้ทั้งด่านบังคับและด่านเสริม)
   const renderNode = (it: Item, i: number, p: { x: number; y: number; boss: boolean }, size: number, isOpt: boolean) => {
-    const isCurrent = !isOpt && i === info.frontier
+    const isCurrent = !readOnly && !isOpt && i === info.frontier
     const friends = (completionsBySet[it.set.id] || []).filter((u: any) => u.isPerfect && u.id !== student?.id)
     // ตัวเราเอง: ยืนข้างด่านที่เราพิชิตแล้ว (ถ้าตัวละครกำลังยืนบนด่านนี้อยู่ ไม่ต้องซ้ำ)
-    const showMe = !!student && it.perfect && (isOpt || i !== markerIdx)
-    const standing = showMe ? [student, ...friends] : friends
+    const showMe = !readOnly && !!student && it.perfect && (isOpt || i !== markerIdx)
+    // โหมดดูอย่างเดียว: เด็กที่ผู้ปกครองติดตามอยู่ยืนหน้าสุดของกลุ่ม
+    const sortedFriends =
+      readOnly && highlightId ? [...friends].sort((x: any, y: any) => Number(y.id === highlightId) - Number(x.id === highlightId)) : friends
+    const standing = showMe ? [student, ...friends] : sortedFriends
     const tone = it.perfect
       ? 'bg-gradient-to-br from-emerald-100 to-emerald-400 border-emerald-600'
       : it.inProgress
@@ -526,6 +540,11 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
             it.comp.total > 0 && <span className="mt-0.5 text-[10px] font-black text-gray-600/80">{it.comp.total} ข้อ</span>
           )}
           {p.boss && !it.perfect && <span className="mt-0.5 px-2 rounded-full bg-rose-600 text-white text-[9px] font-black">BOSS ประจำสัปดาห์</span>}
+          {readOnly && (
+            <span className={`mt-0.5 px-2 rounded-full text-[10px] font-black ${friends.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-white/70 text-gray-500'}`}>
+              {friends.length > 0 ? `✅ ทำครบแล้ว ${friends.length} คน` : 'ยังไม่มีใครทำครบ'}
+            </span>
+          )}
         </div>
 
         {/* เราและเพื่อนที่พิชิตด่านนี้แล้ว ยืนอยู่ข้างด่าน */}
@@ -539,7 +558,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
               zIndex: 6,
             }}
           >
-            <MiniAvatars users={standing} perRow={6} meId={student?.id} onClick={() => setSelectedId(String(it.set.id))} />
+            <MiniAvatars users={standing} perRow={6} meId={meId} onClick={() => setSelectedId(String(it.set.id))} />
           </div>
         )}
       </div>
@@ -605,7 +624,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
                   </div>
                   <div className="text-[11px] font-extrabold truncate max-w-[120px]">{w.topic || fmt(w.start, { day: 'numeric', month: 'short' })}</div>
                   <div className={`text-[10px] font-bold ${active ? 'text-white/80' : 'text-gray-400'}`}>
-                    {w.done}/{w.total} ชุด{w.optTotal > 0 ? ` • 🎈${w.optTotal}` : ''}
+                    {readOnly ? w.total : `${w.done}/${w.total}`} ชุด{w.optTotal > 0 ? ` • 🎈${w.optTotal}` : ''}
                   </div>
                 </button>
               )
@@ -645,13 +664,13 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
               {wk.topic && <span className="ml-1.5 text-[11px] font-bold text-gray-400">สัปดาห์ที่ {wk.idx + 1}</span>}
             </p>
             <p className="text-[11px] font-bold text-gray-500">
-              📅 {dateRange} • พิชิตเต็ม 100% แล้ว {wk.done}/{wk.total} ชุด
-              {wk.optTotal > 0 && <span className="text-teal-700"> • 🎈 ด่านเสริม {wk.optDone}/{wk.optTotal} (ไม่บังคับ)</span>}
+              📅 {dateRange} • {readOnly ? `การบ้านบังคับ ${wk.total} ชุด` : `พิชิตเต็ม 100% แล้ว ${wk.done}/${wk.total} ชุด`}
+              {wk.optTotal > 0 && <span className="text-teal-700"> • 🎈 ด่านเสริม {readOnly ? `${wk.optTotal} ชุด` : `${wk.optDone}/${wk.optTotal}`} (ไม่บังคับ)</span>}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs font-black text-purple-700">{pct}%</span>
-            {isAdmin && onSaveWeekTopics && (
+            {!readOnly && <span className="text-xs font-black text-purple-700">{pct}%</span>}
+            {isAdmin && !readOnly && onSaveWeekTopics && (
               <button
                 type="button"
                 onClick={() => {
@@ -705,9 +724,11 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           </div>
         )}
 
-        <div className="h-3 rounded-full bg-purple-100 overflow-hidden">
-          <div className="h-full bg-gradient-to-r from-emerald-400 to-emerald-600 transition-all duration-700" style={{ width: `${pct}%` }} />
-        </div>
+        {!readOnly && (
+          <div className="h-3 rounded-full bg-purple-100 overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-emerald-400 to-emerald-600 transition-all duration-700" style={{ width: `${pct}%` }} />
+          </div>
+        )}
 
         {leaders.length > 0 && (
           <div className="space-y-1.5">
@@ -717,7 +738,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
                 <span
                   key={l.user.id}
                   className={`flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full border text-[11px] font-black ${
-                    l.user.id === student?.id ? 'bg-fuchsia-50 border-fuchsia-300 text-fuchsia-800' : 'bg-gray-50 border-gray-200 text-gray-700'
+                    meId != null && l.user.id === meId ? 'bg-fuchsia-50 border-fuchsia-300 text-fuchsia-800' : 'bg-gray-50 border-gray-200 text-gray-700'
                   }`}
                 >
                   <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black shrink-0 ${rankBadgeClass(i)}`}>{i + 1}</span>
@@ -740,7 +761,9 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         )}
 
         <p className="text-[11px] font-bold text-gray-500">
-          {!hasReq
+          {readOnly
+            ? '👀 หน้าดูอย่างเดียว • รูปกลมข้างด่าน = เพื่อนๆ ที่ทำด่านนั้นครบ 100% แล้ว แตะด่านเพื่อดูรายชื่อ'
+            : !hasReq
             ? '🎈 สัปดาห์นี้มีแต่กิจกรรมเสริม ไม่บังคับ — อยากลองตอนไหนก็ได้'
             : info.allDone
               ? '🌟 พิชิตครบทั้งสัปดาห์แล้ว! สุดยอดนักผจญภัย'
@@ -766,7 +789,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         })}
 
         <div className="absolute left-1/2 -translate-x-1/2 top-2 px-3 py-1 rounded-full bg-white/85 shadow text-[11px] font-black whitespace-nowrap" style={{ color: th.text }}>
-          {th.icon} {weekTitle} • {dateRange} {hasReq ? (info.allDone ? '✅' : `(${wk.done}/${wk.total})`) : ''}
+          {th.icon} {weekTitle} • {dateRange} {hasReq ? (readOnly ? `(${wk.total} ชุด)` : info.allDone ? '✅' : `(${wk.done}/${wk.total})`) : ''}
         </div>
 
         {hasReq && (
@@ -790,7 +813,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         {req.map((it, i) => renderNode(it, i, pts[i], pts[i].boss ? BOSS : NODE, false))}
 
         {/* ตัวละครของเด็ก ยืนบนด่านปัจจุบัน และเดินไปด่านใหม่ */}
-        {hasReq && pts[markerIdx] && (
+        {!readOnly && hasReq && pts[markerIdx] && (
           <div
             className="absolute pointer-events-none"
             style={{
@@ -813,12 +836,12 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
         {hasReq && (
           <div className="absolute left-0 right-0 flex flex-col items-center gap-1.5" style={{ top: finishY, zIndex: 6 }}>
             <div className="px-3 py-1 rounded-full bg-purple-700 text-white text-[11px] font-black shadow">
-              {info.allDone ? '🏆 พิชิตสัปดาห์นี้แล้ว!' : '🏁 เก็บให้ครบเพื่อพิชิตสัปดาห์'}
+              {readOnly ? '🏁 เส้นชัยประจำสัปดาห์' : info.allDone ? '🏆 พิชิตสัปดาห์นี้แล้ว!' : '🏁 เก็บให้ครบเพื่อพิชิตสัปดาห์'}
             </div>
             {finishers.length > 0 ? (
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-3xl bg-white/85 shadow max-w-[94%]">
                 <span className="text-[10px] font-black text-emerald-700 shrink-0">👑 พิชิตครบแล้ว</span>
-                <MiniAvatars users={finishers} perRow={14} meId={student?.id} />
+                <MiniAvatars users={finishers} perRow={14} meId={meId} />
               </div>
             ) : (
               <span className="px-2.5 py-0.5 rounded-full bg-white/70 text-[10px] font-black text-gray-500">ยังไม่มีใครพิชิตครบ — เป็นคนแรกเลย!</span>
@@ -834,7 +857,7 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
               style={{ top: bonusTop, background: 'linear-gradient(180deg, rgba(20,184,166,.22), rgba(20,184,166,.10))', borderTop: '3px dashed rgba(13,148,136,.55)' }}
             />
             <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-teal-600 text-white text-[11px] font-black shadow whitespace-nowrap" style={{ top: bonusTop + 14 }}>
-              🎈 ด่านเสริม • ไม่บังคับ ({wk.optDone}/{wk.optTotal})
+              🎈 ด่านเสริม • ไม่บังคับ ({readOnly ? `${wk.optTotal} ชุด` : `${wk.optDone}/${wk.optTotal}`})
             </div>
             <p className="absolute left-0 right-0 text-center text-[10px] font-bold text-teal-800/80 px-4" style={{ top: bonusTop + 44 }}>
               ไม่นับเป็นงานค้าง อยากลองเมื่อไหร่ก็ได้
@@ -845,10 +868,12 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
       </div>
 
       <p className="text-[10px] text-gray-400 font-bold text-center">
-        🟢 พิชิตแล้ว • 🟠 ทำค้างครึ่งทาง • 🔴 ค้างเลยกำหนด • 🔵 วันนี้ • ⚪ ล่วงหน้า (ทำก่อนได้เลย) • 🎈 ทางเลือก ไม่บังคับ
+        {readOnly
+          ? '🔵 วันนี้ • ⚪ ล่วงหน้า • 🎈 ทางเลือก ไม่บังคับ • กรอบชมพู = นักเรียนที่ติดตามอยู่'
+          : '🟢 พิชิตแล้ว • 🟠 ทำค้างครึ่งทาง • 🔴 ค้างเลยกำหนด • 🔵 วันนี้ • ⚪ ล่วงหน้า (ทำก่อนได้เลย) • 🎈 ทางเลือก ไม่บังคับ'}
       </p>
 
-      {offscreen && (
+      {offscreen && !readOnly && (
         <div className="sticky bottom-4 flex justify-end pointer-events-none z-20">
           <button
             type="button"
