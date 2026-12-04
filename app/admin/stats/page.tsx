@@ -19,6 +19,8 @@ import {
   type ErrorType,
   type SetResult,
 } from '@/lib/statsAnalytics'
+import { AttemptList, BehaviorCard } from '@/components/AttemptAnalysis'
+import { type AttemptRow, attemptCsvRows, buildAttemptIndex, fmtClock, fmtDateShort, fmtDur, groupByProblem, summarizeBySet } from '@/lib/attemptInsights'
 
 // =====================================================================
 // ดึงข้อมูลทั้งตารางแบบแบ่งหน้า (Supabase ส่งกลับสูงสุด 1,000 แถวต่อครั้ง)
@@ -223,6 +225,7 @@ export default function AdminStatsPage() {
   const [completions, setCompletions] = useState<any[]>([])
   const [allSubmissions, setAllSubmissions] = useState<any[]>([])
   const [quests, setQuests] = useState<any[]>([])
+  const [attempts, setAttempts] = useState<AttemptRow[]>([]) // ⏱ log ทุกครั้งที่ตอบ
 
   // 🌟 ตัวเลือกหมวดหมู่หลัก: แบบฝึกหัดปกติ VS ภารกิจพิเศษ
   const [categoryMode, setCategoryMode] = useState<CategoryMode>('exercises')
@@ -273,13 +276,14 @@ export default function AdminStatsPage() {
     setLoading(true)
     setError('')
     try {
-      const [setsData, probsData, studentsData, compData, subsData, questData] = await Promise.all([
+      const [setsData, probsData, studentsData, compData, subsData, questData, attemptData] = await Promise.all([
         fetchAll('problem_sets'),
         fetchAll('problems', 'id, set_id, question_text, correct_answer, order_num'),
         fetchAll('users', '*', 'id', (q) => q.eq('role', 'student')),
         fetchAll('set_completions'),
         fetchAll('submissions'),
         fetchAll('special_quests').catch(() => []),
+        fetchAll('submission_attempts').catch(() => []), // ถ้ายังไม่ได้สร้างตาราง จะเป็นลิสต์ว่าง
       ])
       setProblemSets(setsData)
       setAllProblems(probsData)
@@ -287,6 +291,7 @@ export default function AdminStatsPage() {
       setCompletions(compData)
       setAllSubmissions(subsData)
       setQuests(questData)
+      setAttempts(attemptData as AttemptRow[])
       setLastLoaded(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }))
     } catch (err: any) {
       console.error('Error fetching admin stats:', err)
@@ -350,6 +355,7 @@ export default function AdminStatsPage() {
 
   const problemById = useMemo(() => new Map(allProblems.map((p) => [p.id, p])), [allProblems])
   const setById = useMemo(() => new Map(activeModeSets.map((s) => [s.id, s])), [activeModeSets])
+  const attemptIndex = useMemo(() => buildAttemptIndex(attempts), [attempts])
 
   const analytics = useMemo(
     () =>
@@ -553,6 +559,10 @@ export default function AdminStatsPage() {
   const profile = analytics.students.get(selectedStudentId)
   const profileStudent = students.find((s) => s.id === selectedStudentId)
   const profileSubs = new Map<string, any>(allSubmissions.filter((s) => s.user_id === selectedStudentId).map((s) => [s.problem_id, s]))
+  const setOfAttempt = (a: AttemptRow) => String(a.set_id ?? problemById.get(a.problem_id)?.set_id ?? '')
+  const profileAttempts: AttemptRow[] = (attemptIndex.byUser.get(selectedStudentId) || []).filter((a) => setById.has(setOfAttempt(a)))
+  const profileAttemptsByProblem = groupByProblem(profileAttempts)
+  const profileSetTime = summarizeBySet(profileAttempts, setOfAttempt)
   const trendSets = profile ? [...profile.perSet].filter((r) => r.answered > 0).sort((a, b) => a.day.localeCompare(b.day)).slice(-12) : []
 
   const PROFILE_SETS_PAGE_SIZE = 10
@@ -567,6 +577,18 @@ export default function AdminStatsPage() {
     downloadCsv(`kidscoddy_รายงาน_${modeLabel}_${profileStudent.display_name}.csv`, rows)
   }
 
+  const setTitleById = new Map<string, string>(activeModeSets.map((x) => [String(x.id), String(x.title || '')]))
+  const userById = new Map<string, any>(students.map((x) => [String(x.id), x]))
+  const problemByIdStr = new Map<string, any>(allProblems.map((x) => [String(x.id), x]))
+  const exportAttemptsCsv = () => {
+    if (!profileStudent) return
+    downloadCsv(`kidscoddy_ประวัติการตอบ_${modeLabel}_${profileStudent.display_name}.csv`, attemptCsvRows(profileAttempts, { userById, problemById: problemByIdStr, setTitleById }))
+  }
+  const exportAllAttempts = () => {
+    const gradeIds = new Set(gradeStudents.map((x) => String(x.id)))
+    const rows = attempts.filter((a) => gradeIds.has(String(a.user_id)) && setById.has(setOfAttempt(a)))
+    downloadCsv(`kidscoddy_ประวัติการตอบทั้งหมด_${modeLabel}.csv`, attemptCsvRows(rows, { userById, problemById: problemByIdStr, setTitleById }))
+  }
   const recentDays = analytics.dayStats.slice(-14)
   const maxErr = Math.max(1, ...Object.values(analytics.errorTotals))
   const tabs: { key: Tab; label: string; badge?: number }[] = [
@@ -601,6 +623,7 @@ export default function AdminStatsPage() {
               {loading ? '⏳ กำลังโหลด...' : '🔄 รีเฟรชข้อมูล'}
             </button>
             <button onClick={exportAllStudents} className="px-3.5 py-2 bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-extrabold rounded-xl transition cursor-pointer">⬇️ ส่งออก CSV</button>
+            <button onClick={exportAllAttempts} title="ทุกครั้งที่เด็กกดส่ง พร้อมเวลาและธงเตือน" className="px-3.5 py-2 bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-extrabold rounded-xl transition cursor-pointer">⏱ CSV ประวัติการตอบ</button>
             <button onClick={() => router.push('/admin/quests')} className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold rounded-xl transition cursor-pointer">🎯 จัดการเควส</button>
             <button onClick={() => router.push('/admin/exercises')} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-extrabold rounded-xl transition cursor-pointer">📚 จัดการชุดข้อสอบ</button>
             <button onClick={() => router.push('/dashboard')} className="px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-extrabold rounded-xl transition cursor-pointer">🏠 กลับหน้าหลัก</button>
@@ -948,6 +971,7 @@ export default function AdminStatsPage() {
                               )}
                               <div className="flex flex-wrap items-center gap-2 text-xs">
                                 <span className="text-gray-500">เฉลย: <b className="font-mono text-indigo-600">{p.correct_answer}</b></span>
+                                {attemptIndex.medianFirstByProblem.get(String(p.id)) != null && <span className="text-[11px] font-extrabold text-sky-600">⏱ เวลาครั้งแรก (มัธยฐาน) {fmtDur(attemptIndex.medianFirstByProblem.get(String(p.id)))}</span>}
                                 {ps?.wrong.slice(0, 3).map((w) => (
                                   <span key={w.answer} className="px-2 py-0.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg font-mono font-bold">{w.answer} ×{w.count}{w.type !== 'other' && <span className="font-sans font-semibold"> • {ERROR_INFO[w.type].label}</span>}</span>
                                 ))}
@@ -1075,6 +1099,8 @@ export default function AdminStatsPage() {
                   </ul>
                 </Card>
 
+                <BehaviorCard attempts={profileAttempts} onExportCsv={exportAttemptsCsv} modeLabel={modeLabel} />
+
                 <div className="grid lg:grid-cols-2 gap-6">
                   <Card title={`📈 คะแนน${modeLabel}ล่าสุด`} subtitle="12 ชุดล่าสุดที่ทำ (เก่า → ใหม่)">
                     {trendSets.length === 0 ? <p className="text-sm text-gray-400 text-center py-6">ยังไม่มีข้อมูล</p> : (
@@ -1118,6 +1144,7 @@ export default function AdminStatsPage() {
                                 <span className="flex-1 min-w-[10rem] text-sm font-extrabold text-gray-800">{r.title}</span>
                                 <span className="text-xs">{r.answered === 0 ? <span className="px-2.5 py-1 bg-gray-100 text-gray-500 font-extrabold rounded-full">ยังไม่ทำ</span> : r.perfect ? <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 font-extrabold rounded-full">👑 เต็ม</span> : r.finished ? <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 font-extrabold rounded-full">✓ ครบ</span> : <span className="px-2.5 py-1 bg-amber-100 text-amber-800 font-extrabold rounded-full">⏳ ทำไม่ครบ</span>}</span>
                                 {r.assisted > 0 && <span className="text-[11px] font-extrabold text-rose-600">📖 ดูเฉลย {r.assisted}</span>}
+                                {profileSetTime.get(r.setId) && <span className="text-[11px] font-extrabold text-sky-600" title={`ทำเมื่อ ${fmtDateShort(profileSetTime.get(r.setId)!.first)} ${fmtClock(profileSetTime.get(r.setId)!.first)}`}>⏱ {fmtDur(profileSetTime.get(r.setId)!.activeMs)}</span>}
                                 <span className="w-28 flex items-center gap-2"><span className="flex-1 h-2 bg-gray-100 rounded-full overflow-hidden"><span className={`block h-full ${tone(r.answered ? r.pct : null)}`} style={{ width: `${r.pct * 100}%` }} /></span><span className={`text-xs font-black ${toneText(r.answered ? r.pct : null)}`}>{r.correct}/{r.total}</span></span>
                                 <span className="text-gray-300 print:hidden">{open ? '▲' : '▼'}</span>
                               </button>
@@ -1128,7 +1155,7 @@ export default function AdminStatsPage() {
                                     const ok = sub?.is_correct
                                     const errType: ErrorType | null = sub && !ok ? classifyWrongAnswer(String(sub.student_answer ?? ''), String(p.correct_answer ?? '')) : null
                                     return (
-                                      <div key={p.id} className={`p-3 rounded-xl border flex flex-col md:flex-row justify-between gap-2 ${sub ? (ok ? 'bg-emerald-50/60 border-emerald-200' : 'bg-rose-50/60 border-rose-200') : 'bg-gray-50 border-gray-200'}`}>
+                                      <div key={p.id} className="space-y-1.5"><div className={`p-3 rounded-xl border flex flex-col md:flex-row justify-between gap-2 ${sub ? (ok ? 'bg-emerald-50/60 border-emerald-200' : 'bg-rose-50/60 border-rose-200') : 'bg-gray-50 border-gray-200'}`}>
                                         <div className="space-y-0.5">
                                           <span className="text-[11px] font-black text-gray-400">ข้อ {p.order_num}</span>
                                           <div className="text-sm font-extrabold text-gray-800"><MathText text={p.question_text} /></div>
@@ -1137,6 +1164,8 @@ export default function AdminStatsPage() {
                                         <div className="text-right shrink-0 text-xs">
                                           {sub ? (<><span className="block font-bold text-gray-600">ตอบ: <span className="font-mono font-bold text-gray-900">{sub.student_answer || '(ว่าง)'}</span></span><span className={`inline-block mt-0.5 px-2.5 py-1 rounded-lg font-extrabold ${ok ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{ok ? '✓ ถูกต้อง' : '✗ ยังไม่ถูก'}</span>{errType && errType !== 'other' && <span className="block mt-1 text-[11px] font-bold text-rose-600">{ERROR_INFO[errType].icon} {ERROR_INFO[errType].label}</span>}<AttemptChips sub={sub} /></>) : <span className="px-2.5 py-1 bg-gray-200 text-gray-500 font-bold rounded-lg">ยังไม่ได้ทำ</span>}
                                         </div>
+                                      </div>
+                                      <AttemptList attempts={profileAttemptsByProblem.get(String(p.id)) || []} fallbackSub={sub} />
                                       </div>
                                     )
                                   })}

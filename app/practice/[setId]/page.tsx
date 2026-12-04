@@ -12,6 +12,7 @@ import { isMultiChoice, parseChoices, normalizeMulti, toMultiString, checkMultiA
 import SosChatDrawer, { type SosChatDrawerHandle } from '@/components/SosChatDrawer'
 import { useClassroomPresence, getTeacherStatus } from '@/lib/chat'
 import { useActivityReporter } from '@/lib/activity'
+import { useAttemptTracker, type InputSource } from '@/lib/attemptTracker'
 
 function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const resolvedParams = use(params)
@@ -36,7 +37,12 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   // ⌨️ ช่องคำตอบ / แป้นพิมพ์ / การเลื่อนไปข้อถัดไปอัตโนมัติ
   const inputRef = useRef<HTMLInputElement>(null)
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const tracker = useAttemptTracker() // ⏱ จับเวลา/พฤติกรรมการตอบรายครั้ง
   const [advancing, setAdvancing] = useState(false)
+  // ❌ popup บอกว่าตอบผิด (เด้งกลางจอ เห็นชัด) + กันเด็กกดส่งรัว ๆ ระหว่างที่ popup แสดงอยู่
+  const [wrongPopup, setWrongPopup] = useState<{ hint?: string } | null>(null)
+  const wrongPopupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const finishingRef = useRef(false) // กันจบภารกิจซ้ำ (อัตโนมัติ + กดเอง)
   // true = ใช้คีย์บอร์ดของเครื่อง / false = ซ่อนคีย์บอร์ดเครื่อง ใช้แป้นพิมพ์คณิตในแอป (ค่าเริ่มต้นของแท็บเล็ต/มือถือ)
   const [useNativeKeyboard, setUseNativeKeyboard] = useState(true)
 
@@ -102,6 +108,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     }
     return () => {
       if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current)
+      if (wrongPopupTimerRef.current) clearTimeout(wrongPopupTimerRef.current)
     }
   }, [])
 
@@ -164,6 +171,13 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   const currentProb = problems[currentIndex]
   const wrongCount = currentProb ? wrongCounts[currentProb.id] || 0 : 0
+
+  // ⏱ เปิดข้อใหม่ = เริ่มจับเวลาใหม่
+  const currentProbId = currentProb?.id ? String(currentProb.id) : ''
+  useEffect(() => {
+    if (!loading && currentProbId) tracker.start(currentProbId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentProbId, loading])
   useActivityReporter({
     me: student,
     setId,
@@ -174,8 +188,17 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     enabled: !loading && !isCompleted, // ทำจบชุดแล้ว = ไม่ได้กำลังทำ ระบบจะลบสถานะให้
   })
 
+  const closeWrongPopup = () => {
+    if (wrongPopupTimerRef.current) clearTimeout(wrongPopupTimerRef.current)
+    setWrongPopup(null)
+    tracker.afterAttempt() // เริ่มจับเวลาการคิดครั้งต่อไปใหม่ (ไม่นับเวลาที่ popup ค้างอยู่)
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
   // เปลี่ยนข้อด้วยมือ (ยกเลิกตัวนับเวลาเลื่อนข้ออัตโนมัติถ้ามี)
   const goToIndex = (idx: number) => {
+    if (wrongPopupTimerRef.current) clearTimeout(wrongPopupTimerRef.current)
+    setWrongPopup(null)
     if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current)
     setAdvancing(false)
     setCurrentIndex(idx)
@@ -241,9 +264,13 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   // ตรวจคำตอบอัจฉริยะด้วย mathjs
   const handleCheckAnswer = async () => {
-    if (!currentProb || advancing) return
+    if (!currentProb || advancing || wrongPopup) return
     const studentAns = (userAnswers[currentProb.id] || '').trim()
     if (!studentAns) return
+
+    // ⏱ ถ่ายเวลา/พฤติกรรมของ "ครั้งนี้" ทันที (ก่อน await ใด ๆ) แล้วเริ่มจับเวลาครั้งถัดไป
+    const metrics = tracker.snapshot()
+    tracker.afterAttempt()
 
     // ตรวจด้วยตัวตรวจคำตอบคณิตศาสตร์ (เศษส่วน/จำนวนคละ/สมการ/รากที่สอง/ยกกำลัง) — ดู lib/answerMath.ts
     // ข้อแบบตัวเลือก (เลือกได้หลายข้อ): ต้องเลือกตรงกับเฉลยครบพอดี / ข้อแบบเดิม: ตรวจด้วย mathjs
@@ -285,17 +312,22 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
           setCurrentIndex((cur) => (cur === submittedIndex ? nextIdx : cur))
           setAdvancing(false)
         }, 1000)
+      } else if (!wasAlreadyCorrect && problems.every((p) => newResults[p.id]?.isCorrect)) {
+        setAdvancing(true) // ถูกครบทุกข้อ: ล็อกปุ่มไว้จนกว่าจะจบภารกิจอัตโนมัติ
       }
     } else {
-      // ❌ ตอบผิด → อยู่ข้อเดิม ให้แก้คำตอบต่อได้เลย
-      requestAnimationFrame(() => inputRef.current?.focus())
+      // ❌ ตอบผิด → อยู่ข้อเดิม เด้ง popup ให้เห็นชัด ๆ แล้วให้แก้คำตอบต่อ
+      setWrongPopup({ hint })
+      if (wrongPopupTimerRef.current) clearTimeout(wrongPopupTimerRef.current)
+      wrongPopupTimerRef.current = setTimeout(closeWrongPopup, hint ? 2800 : 2000)
     }
 
     // บันทึกลง Supabase submissions (นับจำนวนครั้งที่ลองตอบสะสม)
+    let latestStudent = student
     if (student) {
       const { data: existingSub } = await supabase
         .from('submissions')
-        .select('attempts, is_correct, student_answer, attempts_to_correct')
+        .select('attempts, is_correct, student_answer, attempts_to_correct, viewed_solution')
         .eq('user_id', student.id)
         .eq('problem_id', currentProb.id)
         .maybeSingle()
@@ -321,6 +353,24 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
         ...(isCorrect && !alreadySolvedInDb ? { first_correct_at: new Date().toISOString() } : {}),
       }, { onConflict: 'user_id,problem_id' })
 
+      // 🧾 บันทึก log รายครั้ง (ไม่ให้กระทบการทำโจทย์ ถ้าบันทึกไม่สำเร็จแค่เตือนใน console)
+      supabase
+        .from('submission_attempts')
+        .insert({
+          user_id: student.id,
+          problem_id: currentProb.id,
+          set_id: setId,
+          attempt_no: nextAttempts,
+          answer: studentAns.slice(0, 500),
+          is_correct: isCorrect,
+          is_review: alreadySolvedInDb,
+          viewed_solution_before: !!existingSub?.viewed_solution,
+          ...metrics,
+        })
+        .then(({ error }) => {
+          if (error) console.warn('บันทึกประวัติการตอบรายครั้งไม่สำเร็จ:', error.message)
+        })
+
       // ถ้าตอบถูกครั้งแรก และยังไม่เคยถูกข้อนี้มาก่อน -> บวก +1 XP, +1 Coin และอัปเดต Streak ทันที!
       // (เช็กจากฐานข้อมูลด้วย กันเด็กตอบผิดแล้วตอบถูกซ้ำเพื่อเก็บ XP เพิ่ม)
       if (isCorrect && !wasAlreadyCorrect && !alreadySolvedInDb) {
@@ -338,6 +388,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
           last_active_date: todayStr
         }
         setStudent(updatedStudent)
+        latestStudent = updatedStudent
 
         await supabase.from('users').update({
           xp: currentXP,
@@ -349,16 +400,31 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
         localStorage.setItem('kidscoddy_user', JSON.stringify(updatedStudent))
       }
     }
+
+    // 🏁 ตอบข้อนี้แล้วถูกครบทุกข้อ → จบภารกิจให้อัตโนมัติ (รอ 1.5 วิให้เด็กเห็นว่าถูกครบ)
+    // ไม่ทำถ้าเข้ามาทบทวนชุดที่เคยถูกครบแล้ว (wasAlreadyCorrect)
+    if (isCorrect && !wasAlreadyCorrect && problems.length > 0 && problems.every((p) => newResults[p.id]?.isCorrect)) {
+      try {
+        await new Promise((r) => setTimeout(r, 1500))
+        await handleFinishMission({ results: newResults, student: latestStudent })
+      } finally {
+        setAdvancing(false)
+      }
+    }
   }
 
   // กดปุ่มจบภารกิจและสรุปผล
-  const handleFinishMission = async () => {
+  const handleFinishMission = async (override?: { results?: typeof results; student?: any }) => {
+    if (finishingRef.current) return
+    finishingRef.current = true
+    const res = override?.results ?? results // ค่าล่าสุดที่ส่งมาจากการตอบข้อสุดท้าย (กัน state เก่า)
+    const stu = override?.student ?? student
     setSavingSummary(true)
     const total = problems.length
     let score = 0
 
     problems.forEach((prob) => {
-      if (results[prob.id]?.isCorrect) score += 1
+      if (res[prob.id]?.isCorrect) score += 1
     })
 
     let stars = 1
@@ -367,14 +433,14 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
     let bonusMsg = ''
 
-    if (student) {
+    if (stu) {
       try {
         
         // 1. บันทึกผลชุดโจทย์
         const { data: existing } = await supabase
           .from('set_completions')
           .select('stars, score')
-          .eq('user_id', student.id)
+          .eq('user_id', stu.id)
           .eq('set_id', setId)
           .maybeSingle()
 
@@ -382,7 +448,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
         const bestScore = existing ? Math.max(existing.score, score) : score
 
         await supabase.from('set_completions').upsert({
-          user_id: student.id,
+          user_id: stu.id,
           set_id: setId,
           score: bestScore,
           total_questions: total,
@@ -398,7 +464,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
         // 🌟 3. ภารกิจพิเศษ: รางวัลตามเปอร์เซ็นต์ข้อที่ตอบถูก
         //    เซิร์ฟเวอร์นับข้อที่ถูกจาก submissions จริง (ตอบมั่วจนถูกน้อยกว่าเกณฑ์ = ไม่ได้รางวัล)
         const { data: questRes, error: questErr } = await supabase.rpc('award_special_quest', {
-          p_user_id: student.id,
+          p_user_id: stu.id,
           p_set_id: setId,
         })
 
@@ -420,7 +486,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
         // 🎁 แจ้งเด็กถ้ามีกล่องของขวัญ Streak รอรับ (ไปกดรับที่หน้าแดชบอร์ด)
         try {
-          const { data: sInfo } = await supabase.rpc('get_streak_status', { p_user_id: student.id })
+          const { data: sInfo } = await supabase.rpc('get_streak_status', { p_user_id: stu.id })
           if (sInfo?.ok && sInfo.pending > 0) {
             bonusMsg += `${bonusMsg ? '\n' : ''}🎁 สะสมครบ ${sInfo.days_per_reward} วันแล้ว! กลับไปหน้าแดชบอร์ดเพื่อเปิดกล่องของขวัญรับ ${sInfo.reward_coins} เหรียญ และ ${sInfo.reward_xp ?? 0} XP`
           }
@@ -428,8 +494,8 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
           console.error('get_streak_status failed:', e)
         }
 
-        const currentXP = (student.xp || 0) + bonusXP
-        const currentCoins = (student.coins || 0) + bonusCoins
+        const currentXP = (stu.xp || 0) + bonusXP
+        const currentCoins = (stu.coins || 0) + bonusCoins
         const newLevel = Math.floor(currentXP / 50) + 1
 
         await supabase.from('users').update({
@@ -437,10 +503,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
           xp: currentXP,
           coins: currentCoins,
           level: newLevel
-        }).eq('id', student.id)
+        }).eq('id', stu.id)
 
         const updatedStudent = { 
-          ...student, 
+          ...stu, 
           last_active_date: todayStr,
           xp: currentXP,
           coins: currentCoins,
@@ -457,6 +523,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     setSummaryData({ score, total, stars, bonusMessage: bonusMsg })
     setSavingSummary(false)
     setIsCompleted(true)
+    finishingRef.current = false
 
     if (score > 0) {
       confetti({ particleCount: 150, spread: 90, origin: { y: 0.6 } })
@@ -464,8 +531,9 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   }
 
   // ===== ตัวช่วยพิมพ์ด้วยแป้นพิมพ์คณิต (แทรก/ลบ ตรงตำแหน่งเคอร์เซอร์) =====
-  const setAnswer = (value: string) => {
+  const setAnswer = (value: string, source: InputSource = 'key') => {
     if (!currentProb) return
+    tracker.noteInput(userAnswers[currentProb.id] || '', value, source)
     setUserAnswers((prev) => ({ ...prev, [currentProb.id]: value }))
   }
 
@@ -474,7 +542,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     if (!currentProb || advancing) return
     const cur = normalizeMulti(userAnswers[currentProb.id] || '')
     const next = cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]
-    setAnswer(toMultiString(next))
+    setAnswer(toMultiString(next), 'choice')
   }
 
   const placeCaret = (pos: number) => {
@@ -492,7 +560,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     const val = userAnswers[currentProb.id] || ''
     const start = inputRef.current?.selectionStart ?? val.length
     const end = inputRef.current?.selectionEnd ?? val.length
-    setAnswer(val.slice(0, start) + text + val.slice(end))
+    setAnswer(val.slice(0, start) + text + val.slice(end), 'keypad')
     placeCaret(start + (caretOffset ?? text.length))
   }
 
@@ -502,10 +570,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     const start = inputRef.current?.selectionStart ?? val.length
     const end = inputRef.current?.selectionEnd ?? val.length
     if (start !== end) {
-      setAnswer(val.slice(0, start) + val.slice(end))
+      setAnswer(val.slice(0, start) + val.slice(end), 'keypad')
       placeCaret(start)
     } else if (start > 0) {
-      setAnswer(val.slice(0, start - 1) + val.slice(start))
+      setAnswer(val.slice(0, start - 1) + val.slice(start), 'keypad')
       placeCaret(start - 1)
     }
   }
@@ -537,6 +605,19 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 pb-12">
+      {/* ❌ Popup ตอบผิด: เด้งกลางจอให้เห็นชัด แตะที่ไหนก็ปิดได้ (ปิดเองใน 2 วิ) */}
+      {wrongPopup && (
+        <div onClick={closeWrongPopup} className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center z-40 p-4 cursor-pointer">
+          <div className="bg-white rounded-3xl p-7 max-w-xs w-full text-center shadow-2xl border-2 border-rose-200 animate-fadeIn space-y-3">
+            <div className="w-20 h-20 bg-gradient-to-tr from-rose-400 to-orange-300 rounded-3xl mx-auto flex items-center justify-center text-4xl shadow-lg shadow-rose-200 animate-bounce">🤔</div>
+            <h3 className="text-xl font-black text-rose-600">ยังไม่ถูกนะ</h3>
+            <p className="text-sm font-bold text-gray-600">ตอบผิด ลองคิดใหม่อีกครั้งนะ สู้ ๆ!</p>
+            {wrongPopup.hint && <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">💬 {wrongPopup.hint}</p>}
+            <button type="button" className="px-5 py-2 bg-rose-500 hover:bg-rose-600 text-white text-xs font-extrabold rounded-xl cursor-pointer">ลองใหม่ 💪</button>
+          </div>
+        </div>
+      )}
+
       {/* Modal สรุปผลภารกิจ (Mission Complete) */}
       {isCompleted && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -704,7 +785,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       onClick={handleCheckAnswer}
-                      disabled={advancing || selectedChoices.length === 0}
+                      disabled={advancing || !!wrongPopup || selectedChoices.length === 0}
                       className="flex-1 sm:flex-none px-8 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold rounded-2xl shadow-md transition cursor-pointer"
                     >
                       ส่งคำตอบ
@@ -736,6 +817,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                   placeholder="พิมพ์คำตอบที่นี่..."
                   value={currentAnswer}
                   onChange={(e) => setAnswer(e.target.value)}
+                  onPaste={() => tracker.notePaste()}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault()
@@ -746,7 +828,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 />
                 <button
                   onClick={handleCheckAnswer}
-                  disabled={advancing || !currentAnswer.trim()}
+                  disabled={advancing || !!wrongPopup || !currentAnswer.trim()}
                   className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold rounded-2xl shadow-md transition cursor-pointer"
                 >
                   ส่งคำตอบ
@@ -782,7 +864,9 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 <span>
                   {results[currentProb.id].isCorrect
                     ? advancing
-                      ? '🎉 ถูกต้อง! ไปข้อต่อไปกันเลย...'
+                      ? allCorrect
+                        ? '🎉 ถูกครบทุกข้อแล้ว! กำลังสรุปผลภารกิจ...'
+                        : '🎉 ถูกต้อง! ไปข้อต่อไปกันเลย...'
                       : allCorrect
                       ? '🎉 ถูกครบทุกข้อแล้ว! กดจบภารกิจได้เลย'
                       : '🎉 ถูกต้อง! เก่งมากครับ'
@@ -973,7 +1057,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 </button>
               ) : (
                 <button
-                  onClick={handleFinishMission}
+                  onClick={() => handleFinishMission()}
                   disabled={savingSummary}
                   className={`px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl shadow-lg transition cursor-pointer ${allCorrect ? 'animate-pulse' : ''}`}
                 >
