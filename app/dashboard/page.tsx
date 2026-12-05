@@ -1201,6 +1201,12 @@ export default function StudentDashboard() {
                   ✉️ ส่งจดหมาย
                 </button>
                 <button
+                  onClick={() => router.push('/admin/parent-links')}
+                  className="px-3.5 py-2 bg-emerald-100 hover:bg-emerald-200 text-emerald-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
+                >
+                  👨‍👩‍👧 ลิงก์ผู้ปกครอง
+                </button>
+                <button
                   onClick={() => router.push('/admin/announcements')}
                   className="px-3.5 py-2 bg-pink-100 hover:bg-pink-200 text-pink-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
                 >
