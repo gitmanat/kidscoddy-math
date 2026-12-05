@@ -19,25 +19,15 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
 import HomeworkMap from '@/components/HomeworkMap'
+import { ChildSetCard, ChildSummary, computeChildProgress } from '@/components/ChildProgress'
 
 type Completion = { stars: number; score: number; total: number }
-const EMPTY: Completion = { stars: 0, score: 0, total: 0 }
 const GROUPS = ['ป.4', 'ป.5', 'ป.6', 'ม.1', 'ม.2', 'ม.3']
 const REFRESH_MS = 120_000
 const NO_FRIENDS: Record<string, any[]> = {} // ผู้ปกครองไม่เห็นเพื่อน
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
 const toLocalDateStr = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
-const parseDateStr = (s: string) => {
-  const [y, m, d] = s.split('-').map(Number)
-  return new Date(y, m - 1, d)
-}
-const getSetDate = (set: any): string => {
-  if (set?.target_date) return String(set.target_date).slice(0, 10)
-  if (set?.created_at) return toLocalDateStr(new Date(set.created_at))
-  return ''
-}
-const isPerfect = (c: Completion) => c.total > 0 && c.score >= c.total
 
 type ViewData = {
   child: any
@@ -144,67 +134,11 @@ function ParentChildContent() {
     return m
   }, [data])
 
-  // สรุปภาพรวม (เฉพาะการบ้านบังคับ)
-  const summary = useMemo(() => {
-    let done = 0
-    let total = 0
-    let overdue = 0
-    let stars = 0
-    visibleSets.forEach((s: any) => {
-      const c = completions[s.id] || EMPTY
-      stars += c.stars
-      if (s.is_optional) return
-      total += 1
-      if (isPerfect(c)) done += 1
-      else if (todayStr && getSetDate(s) && getSetDate(s) < todayStr) overdue += 1
-    })
-    return { done, total, overdue, stars }
-  }, [visibleSets, completions, todayStr])
+  // สรุปภาพรวม + รายการที่ค้าง/ทำครึ่งทาง (เฉพาะการบ้านบังคับ)
+  const summary = useMemo(() => computeChildProgress(visibleSets, completions, todayStr), [visibleSets, completions, todayStr])
 
   // การ์ดสรุปผลของลูกในชุดที่แตะ (ดูอย่างเดียว)
-  const renderCard = (set: any) => {
-    const c = completions[set.id] || EMPTY
-    const perfect = isPerfect(c)
-    const started = c.score > 0 && !perfect
-    const d = getSetDate(set)
-    const overdue = !set.is_optional && !perfect && !!todayStr && !!d && d < todayStr
-    const dateText = d ? parseDateStr(d).toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'long' }) : ''
-    const g = set.target_group || set.grade_level
-    const name = child?.display_name || 'น้อง'
-    return (
-      <div className="space-y-3 p-2">
-        <div className="space-y-1">
-          <h3 className="text-lg font-black text-gray-800">{set.title}</h3>
-          <p className="text-[11px] font-bold text-gray-500">
-            {dateText && `📅 ${dateText}`}
-            {g && ` • ${g}`}
-            {set.is_optional && ' • 🎈 ทางเลือก ไม่บังคับ'}
-          </p>
-          {set.description && <p className="text-xs text-gray-600 line-clamp-3">{set.description}</p>}
-        </div>
-
-        <div
-          className={`px-3 py-3 rounded-2xl border text-sm font-black space-y-1 ${
-            perfect ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : started ? 'bg-orange-50 border-orange-300 text-orange-800' : overdue ? 'bg-rose-50 border-rose-300 text-rose-800' : 'bg-gray-50 border-gray-200 text-gray-600'
-          }`}
-        >
-          <p>
-            {perfect ? `✅ ${name} ทำครบ 100% แล้ว` : started ? `🟠 ${name} ทำไปแล้ว ${c.score}/${c.total} ข้อ` : overdue ? `⏰ ${name} ยังไม่ได้ทำ (เลยกำหนดแล้ว)` : `⭕ ${name} ยังไม่ได้ทำชุดนี้`}
-          </p>
-          {perfect && c.total > 0 && (
-            <p className="text-xs">
-              คะแนน {c.score}/{c.total} • {[1, 2, 3].map((n) => (n <= c.stars ? '⭐' : '☆')).join('')}
-            </p>
-          )}
-        </div>
-
-        <p className="text-[11px] font-bold text-gray-400 text-center">ให้น้องเข้าสู่ระบบเพื่อทำการบ้านชุดนี้ได้เลย</p>
-        <Link href="/login" className="block text-center px-4 py-2.5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-black">
-          🔑 เข้าสู่ระบบ
-        </Link>
-      </div>
-    )
-  }
+  const renderCard = (set: any) => <ChildSetCard set={set} comp={completions[set.id]} child={child} todayStr={todayStr} loginHref="/login" />
 
   if (state === 'loading') {
     return (
@@ -256,22 +190,7 @@ function ParentChildContent() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 py-2">
-            <p className="text-base font-black text-emerald-700">
-              {summary.done}/{summary.total}
-            </p>
-            <p className="text-[10px] font-bold text-emerald-800">ทำครบแล้ว (ชุด)</p>
-          </div>
-          <div className={`rounded-2xl border py-2 ${summary.overdue > 0 ? 'bg-rose-50 border-rose-200' : 'bg-gray-50 border-gray-200'}`}>
-            <p className={`text-base font-black ${summary.overdue > 0 ? 'text-rose-700' : 'text-gray-500'}`}>{summary.overdue}</p>
-            <p className={`text-[10px] font-bold ${summary.overdue > 0 ? 'text-rose-800' : 'text-gray-500'}`}>ค้างเลยกำหนด (ชุด)</p>
-          </div>
-          <div className="rounded-2xl bg-amber-50 border border-amber-200 py-2">
-            <p className="text-base font-black text-amber-700">⭐ {summary.stars}</p>
-            <p className="text-[10px] font-bold text-amber-800">ดาวสะสม</p>
-          </div>
-        </div>
+        <ChildSummary progress={summary} />
 
         <div className="flex items-center justify-between gap-2">
           <p className="text-[10px] font-bold text-gray-400">

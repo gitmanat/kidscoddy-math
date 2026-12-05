@@ -22,6 +22,9 @@
  *  - มุมมอง "ทุกระดับชั้น" → โชว์รวม เช่น "ป.4 เศษส่วน • ป.5 ทศนิยม"
  *  - ไม่ตั้ง = ใช้ problem_sets.week_topic (ของเดิม) หรือ "สัปดาห์ที่ N"
  *
+ * เลือก "ทุกระดับชั้น": แยกเป็น "สาย" ตามระดับชั้น (สายใครสายมัน ไม่ปนกัน) — แต่ละสายมีสัปดาห์/เส้นทางของตัวเอง
+ *   ชุด "ทั่วไป" ถูกใส่ในทุกสาย (เหมือนตอนเลือกดูทีละชั้น) และสายของชั้นตัวเองจะขึ้นก่อน
+ *
  * parentView (หน้าผู้ปกครอง app/parent/[token]/page.tsx): ส่ง student = ลูก, completions = ของลูก,
  * completionsBySet = {} (ไม่โชว์เพื่อน) แผนที่จะเหมือนตอนเด็กล็อกอินเอง (เส้นทางเขียว ดาว ตัวละครเดิน)
  * prop นี้เปลี่ยนแค่ "ข้อความ" ให้พูดถึงน้อง และซ่อนตารางอันดับ — ปุ่มเริ่มทำ/เมนูแอดมินมาจาก renderCard ที่หน้าส่งมา
@@ -157,7 +160,7 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
   )
 }
 
-export default function HomeworkMap({ sets, completions, completionsBySet, student, todayStr, isAdmin, renderCard, weekTopics = {}, groups = [], selectedGroup = 'all', onSaveWeekTopics, parentView = false }: Props) {
+function HomeworkMapLane({ sets, completions, completionsBySet, student, todayStr, isAdmin, renderCard, weekTopics = {}, groups = [], selectedGroup = 'all', onSaveWeekTopics, parentView = false }: Props) {
   // ───────────── จัดชุดโจทย์เป็นสัปดาห์ ─────────────
   // หัวข้อสัปดาห์ตามชั้นที่กำลังดู
   const topicFor = (start: string, items: Item[]) => {
@@ -887,6 +890,59 @@ export default function HomeworkMap({ sets, completions, completionsBySet, stude
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// ───────────── แยก "สาย" ตามระดับชั้นเมื่อเลือก "ทุกระดับชั้น" ─────────────
+const setGroupOf = (s: any): string => s.target_group || s.grade_level || 'ทั่วไป'
+
+export default function HomeworkMap(props: Props) {
+  const { sets, groups = [], selectedGroup = 'all', student } = props
+  const ownGroup: string | undefined = student?.group_name
+
+  const lanes = useMemo(() => {
+    if (selectedGroup !== 'all') return null
+    const present = new Set<string>()
+    sets.forEach((s) => {
+      const g = setGroupOf(s)
+      if (g !== 'ทั่วไป') present.add(g)
+    })
+    if (present.size === 0) return null // มีแต่ชุด "ทั่วไป" → แผนที่เดียว
+    const order = (g: string) => {
+      const i = groups.indexOf(g)
+      return i < 0 ? 999 : i
+    }
+    const names = Array.from(present).sort((a, b) => {
+      if (ownGroup) {
+        if (a === ownGroup && b !== ownGroup) return -1
+        if (b === ownGroup && a !== ownGroup) return 1
+      }
+      return order(a) - order(b) || a.localeCompare(b, 'th')
+    })
+    return names.map((g) => ({
+      group: g,
+      sets: sets.filter((s) => {
+        const x = setGroupOf(s)
+        return x === g || x === 'ทั่วไป'
+      }),
+    }))
+  }, [sets, groups, selectedGroup, ownGroup])
+
+  if (!lanes) return <HomeworkMapLane {...props} />
+
+  return (
+    <div className="space-y-8">
+      {lanes.map((l) => (
+        <section key={l.group} className="space-y-2">
+          <div className="flex items-center gap-2 px-1">
+            <span className="px-3 py-1 rounded-full bg-indigo-600 text-white text-xs font-black shadow">📚 สาย {l.group}</span>
+            <span className="text-[11px] font-bold text-gray-400">{l.sets.length} ชุด</span>
+            <span className="flex-1 h-px bg-indigo-100" />
+          </div>
+          <HomeworkMapLane {...props} sets={l.sets} selectedGroup={l.group} />
+        </section>
+      ))}
     </div>
   )
 }

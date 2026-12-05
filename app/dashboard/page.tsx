@@ -15,6 +15,7 @@ import GameInviteBanner from '@/components/GameInviteBanner'
 import { useGameInvites } from '@/lib/kidchat'
 import AnnouncementPopup from '@/components/AnnouncementPopup'
 import HomeworkMap from '@/components/HomeworkMap'
+import { ChildSetCard, ChildSummary, computeChildProgress } from '@/components/ChildProgress'
 
 // =====================================================================
 // 🏯 ฉายาตามเลเวล 1-100 แนวนิยายกำลังภายในจีน (ฝึกบำเพ็ญสู่เซียน)
@@ -454,6 +455,9 @@ const getProgress = (comp: Completion) => {
   return { isPerfect, isInProgress, missingPoints }
 }
 
+// มุมมองครู: ไม่ส่งรายชื่อเพื่อนให้แผนที่ (โชว์เฉพาะเด็กที่เลือก)
+const NO_FRIENDS: Record<string, any[]> = {}
+
 export default function StudentDashboard() {
   const router = useRouter()
   const [student, setStudent] = useState<any>(null)
@@ -469,6 +473,10 @@ export default function StudentDashboard() {
 
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedGroup, setSelectedGroup] = useState('all')
+  // 🧑‍🏫 แอดมิน: เลือกดูแผนที่การบ้านของนักเรียนรายคน (เหมือนหน้าผู้ปกครอง)
+  const [viewChildId, setViewChildId] = useState('')
+  const [childRows, setChildRows] = useState<any[]>([])
+  const [childLoading, setChildLoading] = useState(false)
   const [statusTab, setStatusTab] = useState<'todo' | 'perfect' | 'all'>('todo')
   const [showAllSets, setShowAllSets] = useState(false)
   const [todayStr, setTodayStr] = useState('')
@@ -948,6 +956,69 @@ export default function StudentDashboard() {
   )
 
   const isAdmin = student?.role === 'admin'
+
+  // ───────────── 🧑‍🏫 มุมมองครู: ดูแผนที่ของนักเรียนรายคน ─────────────
+  const fetchChildRows = async (childId: string, silent = false) => {
+    if (!silent) setChildLoading(true)
+    const { data } = await supabase.from('set_completions').select('set_id, stars, score, total_questions').eq('user_id', childId)
+    setChildRows(data || [])
+    if (!silent) setChildLoading(false)
+  }
+  useEffect(() => {
+    if (!isAdmin || !viewChildId) {
+      setChildRows([])
+      return
+    }
+    fetchChildRows(viewChildId)
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchChildRows(viewChildId, true)
+    }, 60_000)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, viewChildId])
+
+  const viewChild = useMemo(() => (viewChildId ? leaderboard.find((u) => u.id === viewChildId) || null : null), [viewChildId, leaderboard])
+  const childGroups = useMemo(() => {
+    const m: Record<string, any[]> = {}
+    leaderboard.forEach((u) => {
+      const g = u.group_name || 'ไม่ระบุชั้น'
+      if (!m[g]) m[g] = []
+      m[g].push(u)
+    })
+    Object.values(m).forEach((list) => list.sort((a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''), 'th')))
+    return Object.entries(m).sort(([a], [b]) => a.localeCompare(b, 'th'))
+  }, [leaderboard])
+  // ผลงานของเด็กที่เลือก: ใช้จำนวนข้อของแต่ละชุดจาก completions (แอดมินโหลดไว้แล้ว) + ผลงานของเด็ก
+  const childCompletions = useMemo(() => {
+    const m: Record<string, { stars: number; score: number; total: number }> = {}
+    Object.entries(completions).forEach(([id, c]) => {
+      m[id] = { stars: 0, score: 0, total: c.total }
+    })
+    childRows.forEach((r: any) => {
+      const c = m[r.set_id]
+      if (!c) return
+      const score = r.score || 0
+      if (score >= c.score) c.score = score
+      c.stars = Math.max(c.stars, r.stars || 0)
+      c.total = c.total || r.total_questions || 0
+    })
+    return m
+  }, [completions, childRows])
+  const childProgress = useMemo(
+    () => (viewChild ? computeChildProgress(baseSets, childCompletions, todayStr) : null),
+    [viewChild, baseSets, childCompletions, todayStr]
+  )
+  const handlePickChild = (id: string) => {
+    setViewChildId(id)
+    const u = leaderboard.find((x) => x.id === id)
+    if (u?.group_name) setSelectedGroup(u.group_name) // สลับไปชั้นของเด็ก ให้เห็นชุดโจทย์ตรงกัน
+  }
+  const stepChild = (dir: number) => {
+    const list = childGroups.find(([g]) => g === (viewChild?.group_name || 'ไม่ระบุชั้น'))?.[1] || []
+    const i = list.findIndex((u) => u.id === viewChildId)
+    const next = list[(i + dir + list.length) % list.length]
+    if (next) setViewChildId(next.id)
+  }
   const handleChangeSetDate = async (setId: string, newDate: string) => {
     const { error } = await supabase.from('problem_sets').update({ target_date: newDate }).eq('id', setId)
     if (error) {
@@ -1752,19 +1823,74 @@ export default function StudentDashboard() {
           </div>
 
           {hwLayout === 'map' ? (
-            <HomeworkMap
-              sets={baseSets}
-              completions={completions}
-              completionsBySet={completionsBySet}
-              student={student}
-              todayStr={todayStr}
-              isAdmin={isAdmin}
-              renderCard={renderSetCard}
-              weekTopics={weekTopics}
-              groups={['ป.4', 'ป.5', 'ป.6', 'ม.1', 'ม.2', 'ม.3']}
-              selectedGroup={selectedGroup}
-              onSaveWeekTopics={handleSaveWeekTopics}
-            />
+            <>
+              {isAdmin && (
+                <div className="bg-white/95 rounded-3xl border-2 border-fuchsia-200 px-4 py-3 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-black text-fuchsia-800">🧑‍🏫 มุมมองครู: ดูแผนที่ของนักเรียนรายคน</span>
+                    <select
+                      value={viewChildId}
+                      onChange={(e) => (e.target.value ? handlePickChild(e.target.value) : setViewChildId(''))}
+                      className="flex-1 min-w-[180px] px-3 py-2 rounded-2xl bg-fuchsia-50 border border-fuchsia-200 text-xs font-extrabold text-gray-800 outline-none cursor-pointer"
+                    >
+                      <option value="">— ภาพรวม (มุมมองปกติ) —</option>
+                      {childGroups.map(([g, list]) => (
+                        <optgroup key={g} label={`${g} (${list.length} คน)`}>
+                          {list.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.display_name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    {viewChild && (
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" onClick={() => stepChild(-1)} title="คนก่อนหน้า" className="px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-black text-gray-700 cursor-pointer">
+                          ◀
+                        </button>
+                        <button type="button" onClick={() => stepChild(1)} title="คนถัดไป" className="px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-black text-gray-700 cursor-pointer">
+                          ▶
+                        </button>
+                        <button type="button" onClick={() => fetchChildRows(viewChildId, true)} title="รีเฟรช" className="px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-black text-gray-700 cursor-pointer">
+                          🔄
+                        </button>
+                        <button type="button" onClick={() => setViewChildId('')} className="px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-xs font-black text-rose-700 cursor-pointer">
+                          ✕ ออก
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {viewChild && childProgress && !childLoading && <ChildSummary progress={childProgress} />}
+                </div>
+              )}
+
+              {viewChild && childLoading ? (
+                <div className="bg-white/85 rounded-3xl p-10 text-center border border-indigo-100 shadow-sm text-sm font-black text-gray-500">
+                  🗺️ กำลังโหลดแผนที่ของ {viewChild.display_name}...
+                </div>
+              ) : (
+                <HomeworkMap
+                  key={viewChild ? `child-${viewChild.id}` : 'me'}
+                  sets={baseSets}
+                  completions={viewChild ? childCompletions : completions}
+                  completionsBySet={viewChild ? NO_FRIENDS : completionsBySet}
+                  student={viewChild || student}
+                  parentView={!!viewChild}
+                  todayStr={todayStr}
+                  isAdmin={isAdmin}
+                  renderCard={
+                    viewChild
+                      ? (set: any) => <ChildSetCard set={set} comp={childCompletions[set.id]} child={viewChild} todayStr={todayStr} />
+                      : renderSetCard
+                  }
+                  weekTopics={weekTopics}
+                  groups={['ป.4', 'ป.5', 'ป.6', 'ม.1', 'ม.2', 'ม.3']}
+                  selectedGroup={selectedGroup}
+                  onSaveWeekTopics={handleSaveWeekTopics}
+                />
+              )}
+            </>
           ) : (
             <>
           {viewMode === 'day' && (
