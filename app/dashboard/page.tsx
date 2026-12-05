@@ -579,6 +579,8 @@ export default function StudentDashboard() {
 
     if (userData.group_name) {
       setSelectedGroup(userData.group_name)
+    } else if (userData.role === 'admin') {
+      setSelectedGroup('ป.4') // แอดมิน: เริ่มที่ ป.4 (กด "ทุกระดับชั้น" เพื่อดูแยกสายทุกชั้นได้)
     }
 
     fetchDashboardData(userData.id)
