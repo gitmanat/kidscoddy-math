@@ -170,6 +170,9 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
         setUserAnswers(ansMap)
         setResults(resMap)
+        // กลับมาทำต่อ: เริ่มที่ข้อแรกที่ยังไม่ได้ตอบถูก (ถ้าถูกครบทุกข้อ อยู่ข้อแรกเหมือนเดิม)
+        const firstTodo = loadedProblems.findIndex((pr: any) => !resMap[pr.id]?.isCorrect)
+        if (firstTodo > 0) setCurrentIndex(firstTodo)
       }
     } catch (err) {
       console.error('Error fetching practice data:', err)

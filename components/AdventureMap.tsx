@@ -30,6 +30,8 @@ type MapStage = {
   /** ถ้าส่งมา = แสดงชื่อด่านเต็มๆ + เหรียญ/XP ใต้ด่านเพื่อสร้างแรงจูงใจ (ใช้ในแผนที่ภารกิจ) */
   reward_coins?: number
   reward_xp?: number
+  /** ความคืบหน้าในด่าน (ทำไปกี่ข้อจากทั้งหมด) — แสดงใต้ด่านที่ยังไม่ผ่าน */
+  progress?: { done: number; total: number }
 }
 
 type Props = {
@@ -44,6 +46,10 @@ type Props = {
   onSfx?: (name: 'whoosh' | 'combo' | 'tick') => void
   /** true = ขยายขนาดด่าน/ระยะห่างตามความกว้างของจอ (จอใหญ่ได้แผนที่ใหญ่ขึ้น) — ไม่ส่ง = ขนาดเดิมทุกอย่าง */
   responsive?: boolean
+  /** ด่านที่เล่นล่าสุด: ตัวละครจะไปยืนที่ด่านนี้ (ถ้ายังไม่ผ่าน) หรือเดินไปด่านถัดไป (ถ้าผ่านแล้ว) — ไม่ส่ง = ยืนที่ด่านแรกที่ยังไม่ผ่านเหมือนเดิม */
+  currentId?: string | number | null
+  /** true = เส้นสีเขียวเฉพาะช่วงระหว่างด่านที่ "ผ่านทั้งสองด่าน" เท่านั้น (ใช้กับแผนที่ที่เล่นข้ามด่านได้) */
+  strictPath?: boolean
 }
 
 type Theme = { name: string; icon: string; bg: string; deco: string[]; text: string }
@@ -86,7 +92,7 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
 // จำว่าเด็กแต่ละคนเคยอยู่ด่านไหน เพื่อเล่นแอนิเมชันเดินไปด่านใหม่ตอนกลับมาที่แผนที่
 const lastFrontier: Record<string, string> = {}
 
-export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy, responsive }: Props) {
+export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy, responsive, currentId, strictPath }: Props) {
   // ตัวคูณพื้นที่แผนที่ (ระยะห่างด่าน/โซน/ฉากตกแต่ง): กว้าง ≤480px = 1 (เหมือนเดิม), กว้างขึ้นขยายสูงสุด 2.2 เท่า — ขนาดไอคอนด่านไม่เปลี่ยน
   const wrapRef = useRef<HTMLDivElement>(null)
   const [k, setK] = useState(1)
@@ -105,7 +111,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
   const BOSS_S = BOSS
   // โหมดแสดงรางวัลใต้ด่าน: เพิ่มระยะห่างแนวตั้งให้พอดีกับป้ายหัวข้อ + รางวัล
   const rich = stages.some((s) => s.reward_coins != null || s.reward_xp != null)
-  const stepBase = rich ? STEP + 38 : STEP
+  const stepBase = rich ? STEP + 54 : STEP
   const sc = k // alias (ในลูปตกแต่งมีตัวแปร k ของมันเอง)
 
   const total = stages.length
@@ -127,8 +133,21 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
       if (marker < 0) marker = 0
     }
     const clearedCount = cleared.filter(Boolean).length
-    return { cleared, locked, frontier, marker, clearedCount }
-  }, [stages, level])
+    // ถ้ารู้ด่านที่เล่นล่าสุด -> ตัวละครไปยืนที่นั่น (ถ้าผ่านแล้วให้ไปด่านถัดไปที่ยังไม่ผ่าน)
+    let focus = frontier
+    if (currentId != null) {
+      const ci = stages.findIndex((s) => String(s.id) === String(currentId))
+      if (ci >= 0 && !locked[ci]) {
+        if (!cleared[ci]) marker = ci
+        else {
+          const nx = stages.findIndex((_, i) => i > ci && !cleared[i] && !locked[i])
+          marker = nx >= 0 ? nx : ci
+        }
+        focus = cleared[marker] ? -1 : marker
+      }
+    }
+    return { cleared, locked, frontier, focus, marker, clearedCount }
+  }, [stages, level, currentId])
 
   const layout = useMemo(() => {
     const pts: { x: number; y: number; zone: number; boss: boolean }[] = []
@@ -144,9 +163,9 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
     const zones: { zone: number; top: number; bottom: number; first: number; last: number }[] = []
     pts.forEach((p, i) => {
       const z = zones[p.zone]
-      if (!z) zones[p.zone] = { zone: p.zone, top: p.y - 90 * k, bottom: p.y + (rich ? 104 : 66) * k, first: i, last: i }
+      if (!z) zones[p.zone] = { zone: p.zone, top: p.y - 90 * k, bottom: p.y + (rich ? 130 : 66) * k, first: i, last: i }
       else {
-        z.bottom = p.y + (rich ? 104 : 66) * k
+        z.bottom = p.y + (rich ? 130 : 66) * k
         z.last = i
       }
     })
@@ -238,10 +257,13 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
       doneD += `M ${pts[0].x} ${pts[0].y} `
     } else {
       allD += seg(i - 1, i) + ' '
-      if (i <= info.marker) doneD += seg(i - 1, i) + ' '
+      if (strictPath) {
+        // เขียวเฉพาะช่วงที่ผ่านทั้งสองด่าน — ข้ามด่านไปทำ ช่วงที่ข้ามจะไม่เขียว
+        if (info.cleared[i - 1] && info.cleared[i]) doneD += `M ${pts[i - 1].x} ${pts[i - 1].y} ${seg(i - 1, i)} `
+      } else if (i <= info.marker) doneD += seg(i - 1, i) + ' '
     }
   }
-  const marchD = info.frontier > 0 ? `M ${pts[info.frontier - 1].x} ${pts[info.frontier - 1].y} ${seg(info.frontier - 1, info.frontier)}` : ''
+  const marchD = info.focus > 0 && (!strictPath || info.cleared[info.focus - 1]) ? `M ${pts[info.focus - 1].x} ${pts[info.focus - 1].y} ${seg(info.focus - 1, info.focus)}` : ''
 
   const themeOf = (z: number) => THEMES[z % THEMES.length]
   const zoneName = (z: number) => {
@@ -276,7 +298,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
           <div className="h-full bg-gradient-to-r from-emerald-400 to-emerald-600 transition-all duration-700" style={{ width: `${pct}%` }} />
         </div>
         <p className="text-[11px] font-bold text-gray-500">
-          {info.frontier >= 0
+          {info.focus >= 0
             ? `📍 ด่านถัดไป: ${cur.emoji} ${cur.name} • ${themeOf(curZone).icon} ${zoneName(curZone)}`
             : info.clearedCount >= total
               ? '🌟 พิชิตครบทุกด่านแล้ว! สุดยอดนักล่าอสูร'
@@ -337,7 +359,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
           const p = pts[i]
           const isCleared = info.cleared[i]
           const isLocked = info.locked[i]
-          const isCurrent = i === info.frontier
+          const isCurrent = i === info.focus
           const size = p.boss ? BOSS_S : NODE_S
           const friends = (clearedBy?.[String(s.id)] || []).filter((u: any) => u && u.id !== student?.id)
           // ตัวเราเอง: ยืนข้างด่านที่เราพิชิตแล้ว (ถ้าตัวละครกำลังยืนบนด่านนี้อยู่ ไม่ต้องซ้ำ)
@@ -425,6 +447,19 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                         <span className="px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-300 shadow-sm">✨ +{s.reward_xp ?? 0} XP</span>
                       </div>
                     )}
+                    {!isCleared && s.progress && s.progress.total > 0 &&
+                      (s.progress.done > 0 ? (
+                        <div className="mt-1 w-[112px]">
+                          <div className="h-1.5 rounded-full bg-white/80 border border-white overflow-hidden">
+                            <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500" style={{ width: `${Math.min(100, (s.progress.done / s.progress.total) * 100)}%` }} />
+                          </div>
+                          <p className="mt-0.5 text-center text-[10px] font-black text-orange-700 bg-white/90 rounded-full px-1.5 shadow-sm">
+                            📝 ทำแล้ว {s.progress.done}/{s.progress.total} • เหลือ {Math.max(0, s.progress.total - s.progress.done)}
+                          </p>
+                        </div>
+                      ) : (
+                        <span className="mt-1 px-2 rounded-full bg-white/90 text-[10px] font-black text-gray-600 shadow-sm">📝 {s.progress.total} ข้อ</span>
+                      ))}
                   </>
                 ) : (
                 <p

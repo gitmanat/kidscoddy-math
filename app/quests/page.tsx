@@ -27,6 +27,9 @@ export default function SpecialQuestsPage() {
   const [quests, setQuests] = useState<any[]>([])
   const [myBestPercent, setMyBestPercent] = useState<Record<string, number>>({})
   const [questCompletionsByQuest, setQuestCompletionsByQuest] = useState<Record<string, any[]>>({})
+  // ความคืบหน้าของแต่ละชุดโจทย์ { [set_id]: ทำแล้วกี่ข้อ / ถูกกี่ข้อ / ทั้งหมด } และด่านที่เล่นล่าสุด
+  const [setProgress, setSetProgress] = useState<Record<string, { answered: number; correct: number; total: number }>>({})
+  const [lastQuestId, setLastQuestId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [todayStr, setTodayStr] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -91,6 +94,47 @@ export default function SpecialQuestsPage() {
 
       setMyBestPercent(myBest)
       setQuestCompletionsByQuest(grouped)
+
+      // 4. ความคืบหน้ารายข้อ (ทำค้างไว้กี่ข้อ) + ด่านที่เล่นล่าสุด — ถ้าส่วนนี้พังหน้ายังใช้ได้ตามปกติ
+      try {
+        const fetchAll = async (build: (a: number, b: number) => any) => {
+          const out: any[] = []
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await build(from, from + 999)
+            if (error || !data) break
+            out.push(...data)
+            if (data.length < 1000) break
+          }
+          return out
+        }
+        const setIds = new Set<string>(loadedQuests.map((q: any) => q.target_set_id).filter(Boolean))
+        const probs = (await fetchAll((a, b) => supabase.from('problems').select('id, set_id').order('id').range(a, b))).filter((p) => setIds.has(p.set_id))
+        const subs = await fetchAll((a, b) => supabase.from('submissions').select('problem_id, is_correct').eq('user_id', userId).order('problem_id').range(a, b))
+        const subMap = new Map<string, boolean>(subs.map((x) => [x.problem_id, !!x.is_correct]))
+        const prog: Record<string, { answered: number; correct: number; total: number }> = {}
+        probs.forEach((p) => {
+          const e = (prog[p.set_id] ||= { answered: 0, correct: 0, total: 0 })
+          e.total += 1
+          if (subMap.has(p.id)) {
+            e.answered += 1
+            if (subMap.get(p.id)) e.correct += 1
+          }
+        })
+        setSetProgress(prog)
+
+        const { data: att, error: attErr } = await supabase
+          .from('submission_attempts')
+          .select('set_id, created_at')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(200)
+        if (!attErr && att) {
+          const hit = att.find((a: any) => setIds.has(a.set_id))
+          if (hit) setLastQuestId(loadedQuests.find((q: any) => q.target_set_id === hit.set_id)?.id ?? null)
+        }
+      } catch (e) {
+        console.warn('โหลดความคืบหน้ารายข้อไม่สำเร็จ:', e)
+      }
     } catch (err) {
       console.error('Error fetching quests:', err)
     } finally {
@@ -117,13 +161,24 @@ export default function SpecialQuestsPage() {
           min_player_level: 0,
           wins: done ? 1 : 0,
           reward_coins: q.reward_coins || 0,
+          progress: setProgress[q.target_set_id] ? { done: setProgress[q.target_set_id].answered, total: setProgress[q.target_set_id].total } : undefined,
           reward_xp: q.reward_xp || 0,
           is_boss: q.is_boss ?? undefined, // null = ให้แผนที่ตั้งบอสท้ายโซนให้เอง
           lock_reason,
         }
       }),
-    [quests, myBestPercent, todayStr]
+    [quests, myBestPercent, todayStr, setProgress]
   )
+
+  // ด่านที่ตัวละครควรยืน: ด่านที่เล่นล่าสุด (ไม่รู้ = ด่านที่ทำค้างไว้ด่านแรก)
+  const currentId = useMemo(() => {
+    if (lastQuestId && quests.some((q) => q.id === lastQuestId)) return lastQuestId
+    const partial = quests.find((q) => {
+      const pr = setProgress[q.target_set_id]
+      return pr && pr.answered > 0 && pr.answered < pr.total && myBestPercent[q.id] === undefined
+    })
+    return partial?.id ?? null
+  }, [quests, lastQuestId, setProgress, myBestPercent])
 
   const stars = useMemo(() => {
     const m: Record<string, { stars: number }> = {}
@@ -134,6 +189,7 @@ export default function SpecialQuestsPage() {
   const selected = quests.find((q) => q.id === selectedId) || null
   const selectedStage = stages.find((s) => s.id === selectedId) || null
   const selectedIndex = selected ? quests.findIndex((q) => q.id === selected.id) + 1 : 0
+  const selProg = selected ? setProgress[selected.target_set_id] : undefined
   const isAdmin = student?.role === 'admin'
 
   if (loading) {
@@ -164,7 +220,7 @@ export default function SpecialQuestsPage() {
             <p className="text-sm font-bold text-gray-600">ยังไม่มีด่านภารกิจ รอติดตามประกาศจากคุณครูได้เลย!</p>
           </div>
         ) : (
-          <AdventureMap responsive stages={stages} level={student?.level ?? 1} student={student} stars={stars} clearedBy={questCompletionsByQuest} onSelect={(s: any) => setSelectedId(s.id)} />
+          <AdventureMap responsive strictPath currentId={currentId} stages={stages} level={student?.level ?? 1} student={student} stars={stars} clearedBy={questCompletionsByQuest} onSelect={(s: any) => setSelectedId(s.id)} />
         )}
       </main>
 
@@ -205,6 +261,19 @@ export default function SpecialQuestsPage() {
                 <p className="text-[11px] font-bold text-orange-600">⏰ หมดเขต {shortThai(endOf(selected))}</p>
               )}
 
+              {selProg && selProg.total > 0 && (
+                <div className="p-3 rounded-2xl bg-orange-50 border border-orange-200 space-y-1.5">
+                  <div className="flex justify-between text-xs font-black text-orange-800">
+                    <span>📝 ทำแล้ว {selProg.answered}/{selProg.total} ข้อ</span>
+                    <span>เหลืออีก {Math.max(0, selProg.total - selProg.answered)} ข้อ</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-white overflow-hidden border border-orange-100">
+                    <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500" style={{ width: `${(selProg.answered / selProg.total) * 100}%` }} />
+                  </div>
+                  {selProg.answered > 0 && <p className="text-[11px] font-bold text-orange-700">ตอบถูกแล้ว {selProg.correct} ข้อ</p>}
+                </div>
+              )}
+
               <CompletedAvatarsBadge completedUsers={questCompletionsByQuest[selected.id] || []} />
 
               {selectedStage.lock_reason ? (
@@ -216,7 +285,11 @@ export default function SpecialQuestsPage() {
                   onClick={() => router.push(`/practice/${selected.target_set_id}?from=quests`)}
                   className="w-full py-3.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white text-sm font-black rounded-2xl shadow-lg shadow-red-200 transition active:scale-95 cursor-pointer"
                 >
-                  {myBestPercent[selected.id] !== undefined ? '🔁 ทำอีกครั้งเพื่อเก็บรางวัลเพิ่ม' : '🚀 ลุยด่านนี้เลย!'}
+                  {myBestPercent[selected.id] !== undefined
+                    ? '🔁 ทำอีกครั้งเพื่อเก็บรางวัลเพิ่ม'
+                    : selProg && selProg.answered > 0 && selProg.answered < selProg.total
+                    ? `▶️ ทำต่อ (เหลืออีก ${selProg.total - selProg.answered} ข้อ)`
+                    : '🚀 ลุยด่านนี้เลย!'}
                 </button>
               )}
 
