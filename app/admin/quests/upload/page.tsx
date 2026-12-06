@@ -3,17 +3,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import AssignDateField, { toLocalDateStr, useTodayStr } from '@/components/AssignDateField'
+import { toLocalDateStr } from '@/components/AssignDateField'
 
-// ---------- ตัวช่วยเรื่องวันที่ (เวลาท้องถิ่น) ----------
-const addDays = (s: string, n: number) => {
-  const [y, m, d] = s.split('-').map(Number)
-  const dt = new Date(y, m - 1, d)
-  dt.setDate(dt.getDate() + n)
-  return toLocalDateStr(dt)
-}
-
-// รับ 'YYYY-MM-DD' หรือ ISO string → คืน 'YYYY-MM-DD' (ถ้าอ่านไม่ได้คืน '')
+// รับ 'YYYY-MM-DD' หรือ ISO string → 'YYYY-MM-DD' (อ่านไม่ได้ = '')
 const normalizeDay = (v: unknown): string => {
   if (!v) return ''
   const str = String(v).trim()
@@ -21,7 +13,6 @@ const normalizeDay = (v: unknown): string => {
   const dt = new Date(str)
   return isNaN(dt.getTime()) ? '' : toLocalDateStr(dt)
 }
-
 const dayStartIso = (day: string) => {
   const [y, m, d] = day.split('-').map(Number)
   return new Date(y, m - 1, d, 0, 0, 0).toISOString()
@@ -36,102 +27,85 @@ export default function UploadQuestsAdminPage() {
   const [jsonInput, setJsonInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
+  const [maxOrder, setMaxOrder] = useState(0) // ด่านสุดท้ายที่มีอยู่ในระบบ
+  const [mode, setMode] = useState<'append' | 'json'>('append')
 
-  // 📅 ตั้งวันเริ่มให้ภารกิจที่ใน JSON ไม่ได้ระบุ start_date
-  const [defaultDate, setDefaultDate] = useState('') // ตั้งเป็นวันนี้ใน useEffect (ห้ามเรียก new Date() ตอน render)
-  const today = useTodayStr()
   useEffect(() => {
-    if (today && !defaultDate) setDefaultDate(today)
-  }, [today, defaultDate])
-  const [spreadDaily, setSpreadDaily] = useState(false) // กระจายวันละ 1 ภารกิจ ต่อเนื่องจากวันที่เริ่ม
+    supabase
+      .from('special_quests')
+      .select('stage_order')
+      .order('stage_order', { ascending: false, nullsFirst: false })
+      .limit(1)
+      .then(({ data }) => setMaxOrder(data?.[0]?.stage_order ?? 0))
+  }, [])
 
-  // แปลง JSON เป็นรายการภารกิจ + วันที่ที่จะบันทึก (ใช้ทั้งพรีวิวและตอนบันทึก)
+  // แปลง JSON -> แถวที่จะบันทึก (ใช้ทั้งพรีวิวและตอนบันทึก)
   const parsed = useMemo(() => {
-    if (!jsonInput.trim() || !defaultDate) return { rows: [] as any[], error: '' }
+    if (!jsonInput.trim()) return { rows: [] as any[], error: '' }
     try {
       let arr = JSON.parse(jsonInput)
-      // ถ้าเป็น Object เดี่ยว (ลืมใส่ [...]) ให้แปลงเป็น Array อัตโนมัติ
       if (!Array.isArray(arr)) {
         if (typeof arr === 'object' && arr !== null) arr = [arr]
         else return { rows: [], error: 'ข้อมูล JSON ต้องอยู่ในรูป Array [...] หรือ Object ที่ถูกต้อง' }
       }
-
-      let undated = 0
-      const rows = arr.map((q: any) => {
-        let day = normalizeDay(q.start_date)
-        if (!day) {
-          day = spreadDaily ? addDays(defaultDate, undated) : defaultDate
-          undated += 1
-        }
+      const rows = arr.map((q: any, i: number) => {
+        const startDay = normalizeDay(q.start_date)
         const endDay = normalizeDay(q.end_date)
+        // ลำดับด่าน: ถ้า JSON ระบุ stage_order ใช้ตามนั้น (โหมด "ตามที่ระบุ") ไม่งั้นต่อท้ายด่านสุดท้ายที่มีอยู่ตามลำดับในไฟล์
+        const order = mode === 'json' && Number.isFinite(Number(q.stage_order)) && q.stage_order !== '' && q.stage_order != null
+          ? Number(q.stage_order)
+          : maxOrder + i + 1
         return {
           title: q.title,
           description: q.description || '',
           reward_coins: q.reward_coins || 10,
           reward_xp: q.reward_xp || 15,
-          min_percent: Math.min(100, Math.max(0, Number(q.min_percent ?? 50))), // ต้องตอบถูกอย่างน้อยกี่ % ถึงจะได้รางวัล
+          min_percent: Math.min(100, Math.max(0, Number(q.min_percent ?? 50))),
           target_set_id: q.target_set_id,
           is_active: q.is_active ?? true,
-          start_date: dayStartIso(day),
-          end_date: endDay ? dayEndIso(endDay) : null,
-          _day: day,
-          _endDay: endDay,
+          stage_order: order,
+          emoji: q.emoji || '🎯',
+          is_boss: typeof q.is_boss === 'boolean' ? q.is_boss : null, // null = อัตโนมัติ (ท้ายโซน)
+          start_date: startDay ? dayStartIso(startDay) : null, // ไม่ใส่ = เปิดทันที
+          end_date: endDay ? dayEndIso(endDay) : null, // ไม่ใส่ = ไม่หมดเขต
         }
       })
       return { rows, error: '' }
     } catch {
       return { rows: [], error: 'รูปแบบ JSON ไม่ถูกต้อง' }
     }
-  }, [jsonInput, defaultDate, spreadDaily])
+  }, [jsonInput, maxOrder, mode])
 
-  // ฟังก์ชันอ่านไฟล์ JSON ที่อัปโหลด
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
-
     const reader = new FileReader()
     reader.onload = (event) => {
       try {
-        const content = event.target?.result as string
-        // จัดรูปแบบให้อ่านง่ายใน Textarea
-        const parsedJson = JSON.parse(content)
+        const parsedJson = JSON.parse(event.target?.result as string)
         setJsonInput(JSON.stringify(parsedJson, null, 2))
-        setMessage('📁 โหลดไฟล์ JSON สำเร็จ! ตรวจสอบวันที่ในตัวอย่างด้านล่างแล้วกดบันทึกได้เลย')
-      } catch (err) {
+        setMessage('📁 โหลดไฟล์ JSON สำเร็จ! ตรวจลำดับด่านในตัวอย่างด้านล่างแล้วกดบันทึกได้เลย')
+      } catch {
         setMessage('❌ รูปแบบไฟล์ JSON ไม่ถูกต้อง กรุณาตรวจสอบโครงสร้างไฟล์')
       }
     }
     reader.readAsText(file)
   }
 
-  // ฟังก์ชันบันทึกข้อมูลลง Supabase
   const handleSaveQuests = async () => {
-    if (!jsonInput.trim()) {
-      setMessage('⚠️ กรุณาอัปโหลดไฟล์หรือพิมพ์ข้อมูล JSON ก่อนบันทึก')
-      return
-    }
-    if (parsed.error) {
-      setMessage(`❌ ${parsed.error}`)
-      return
-    }
-
-    // ตรวจข้อมูลจำเป็นก่อนส่ง จะได้บอกได้ว่าผิดที่ข้อไหน
+    if (!jsonInput.trim()) return setMessage('⚠️ กรุณาอัปโหลดไฟล์หรือพิมพ์ข้อมูล JSON ก่อนบันทึก')
+    if (parsed.error) return setMessage(`❌ ${parsed.error}`)
     const bad = parsed.rows.findIndex((r: any) => !r.title || !r.target_set_id)
-    if (bad >= 0) {
-      setMessage(`❌ ภารกิจลำดับที่ ${bad + 1} ไม่มี title หรือ target_set_id`)
-      return
-    }
+    if (bad >= 0) return setMessage(`❌ ภารกิจลำดับที่ ${bad + 1} ไม่มี title หรือ target_set_id`)
 
     setLoading(true)
     setMessage('⏳ กำลังนำเข้าข้อมูลภารกิจพิเศษ...')
-
     try {
-      // insert ทีเดียวทั้งชุด: ถ้ามีข้อใดผิดพลาดจะไม่บันทึกเลย ไม่เกิดข้อมูลค้างครึ่งๆ กลางๆ
-      const payload = parsed.rows.map(({ _day, _endDay, ...row }: any) => row)
-      const { error } = await supabase.from('special_quests').insert(payload)
+      // insert ทีเดียวทั้งชุด: ผิดข้อเดียวไม่บันทึกเลย ไม่เกิดข้อมูลค้างครึ่งๆ กลางๆ
+      const { error } = await supabase.from('special_quests').insert(parsed.rows)
       if (error) throw error
-
-      setMessage(`🎉 นำเข้าภารกิจพิเศษสำเร็จ ${payload.length} ภารกิจ!`)
+      setMessage(`🎉 นำเข้าสำเร็จ ${parsed.rows.length} ด่าน!`)
+      setMaxOrder(Math.max(maxOrder, ...parsed.rows.map((r: any) => r.stage_order)))
       setJsonInput('')
     } catch (err: any) {
       console.error('Error importing quests:', err)
@@ -141,34 +115,19 @@ export default function UploadQuestsAdminPage() {
     }
   }
 
-  const undatedCount = (() => {
-    try {
-      const arr = JSON.parse(jsonInput)
-      const list = Array.isArray(arr) ? arr : [arr]
-      return list.filter((q: any) => q && !normalizeDay(q.start_date)).length
-    } catch {
-      return 0
-    }
-  })()
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 p-6 md:p-12">
       <div className="max-w-3xl mx-auto space-y-6">
-        {/* Header */}
         <div className="flex justify-between items-center bg-white/90 backdrop-blur-md p-6 rounded-3xl shadow-sm border border-indigo-100">
           <div>
-            <h1 className="text-xl font-black text-gray-800">🛠️ Admin: อัปโหลดภารกิจพิเศษ (JSON)</h1>
-            <p className="text-xs text-gray-500 mt-1">นำเข้าโจทย์ท้าทายและภารกิจประจำวันแบบรวดเร็วผ่านไฟล์ JSON</p>
+            <h1 className="text-xl font-black text-gray-800">🛠️ Admin: อัปโหลดด่านภารกิจ (JSON)</h1>
+            <p className="text-xs text-gray-500 mt-1">นำเข้าด่านบนแผนที่ได้ทีละหลายร้อยด่าน ปรับลำดับภายหลังได้ที่หน้าจัดการภารกิจ</p>
           </div>
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
-          >
-            🏠 กลับหน้าหลัก
+          <button onClick={() => router.push('/admin/quests')} className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-extrabold rounded-xl transition cursor-pointer">
+            ← จัดการภารกิจ
           </button>
         </div>
 
-        {/* Upload Card */}
         <div className="bg-white/95 backdrop-blur-sm p-8 rounded-3xl shadow-xl border border-indigo-100 space-y-6">
           <div className="space-y-2">
             <label className="block text-xs font-extrabold text-gray-700">1. เลือกไฟล์ JSON ภารกิจพิเศษ:</label>
@@ -183,61 +142,46 @@ export default function UploadQuestsAdminPage() {
           <div className="space-y-2">
             <label className="block text-xs font-extrabold text-gray-700">2. หรือแก้ไขข้อความ JSON โดยตรง:</label>
             <textarea
-              rows={10}
+              rows={12}
               value={jsonInput}
               onChange={(e) => setJsonInput(e.target.value)}
-              placeholder={`[\n  {\n    "title": "ภารกิจพิชิตเศษส่วน",\n    "description": "...",\n    "reward_coins": 20,\n    "reward_xp": 20,\n    "min_percent": 50,   // ไม่บังคับ: ต้องตอบถูกอย่างน้อยกี่ % ถึงได้รางวัล (ไม่ใส่ = 50)\n    "target_set_id": "<uuid ของชุดโจทย์>",\n    "start_date": "2026-11-18",   // ไม่บังคับ (ไม่ใส่ = ใช้วันที่จากข้อ 3)\n    "end_date": "2026-11-25"      // ไม่บังคับ (ไม่ใส่ = ไม่หมดเขต)\n  }\n]`}
+              placeholder={`[\n  {\n    "title": "ด่านพิชิตเศษส่วน",\n    "description": "...",\n    "emoji": "🍕",            // ไม่บังคับ ไอคอนบนแผนที่ (ไม่ใส่ = 🎯)\n    "stage_order": 12,       // ไม่บังคับ ลำดับด่าน (ใช้เมื่อเลือกโหมด "ตามที่ระบุ")\n    "is_boss": true,         // ไม่บังคับ true = บอส (ไม่ใส่ = ท้ายโซนเป็นบอสอัตโนมัติ)\n    "reward_coins": 20,\n    "reward_xp": 20,\n    "min_percent": 50,\n    "target_set_id": "<uuid ของชุดโจทย์>",\n    "start_date": "2026-11-18",  // ไม่บังคับ (ไม่ใส่ = เปิดทันที)\n    "end_date": "2026-11-25"     // ไม่บังคับ (ไม่ใส่ = ไม่หมดเขต)\n  }\n]`}
               className="w-full p-4 rounded-2xl border border-gray-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono text-xs text-gray-800 bg-gray-50"
             />
           </div>
 
-          {/* 📅 ตั้งวันเปิดภารกิจ */}
-          <div className="space-y-3 p-4 bg-rose-50/60 border border-rose-100 rounded-2xl">
-            <label className="block text-xs font-extrabold text-gray-700">3. วันเปิดภารกิจ (สำหรับรายการที่ใน JSON ไม่มี start_date):</label>
-            <AssignDateField value={defaultDate} onChange={setDefaultDate} label="📅 วันเริ่มต้น" />
+          <div className="space-y-2 p-4 bg-rose-50/60 border border-rose-100 rounded-2xl">
+            <label className="block text-xs font-extrabold text-gray-700">3. วิธีกำหนดลำดับด่าน:</label>
             <label className="flex items-center gap-2 text-xs font-bold text-gray-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={spreadDaily}
-                onChange={(e) => setSpreadDaily(e.target.checked)}
-                className="w-4 h-4 accent-rose-600 cursor-pointer"
-              />
-              กระจายวันละ 1 ภารกิจ ต่อเนื่องจากวันเริ่มต้น (เหมาะกับการอัปโหลดภารกิจรายวันทีละหลายสิบวัน)
+              <input type="radio" checked={mode === 'append'} onChange={() => setMode('append')} className="accent-rose-600" />
+              ต่อท้ายด่านที่มีอยู่ ตามลำดับในไฟล์ (ตอนนี้มี {maxOrder} ด่าน → ไฟล์นี้เริ่มที่ด่าน {maxOrder + 1})
+            </label>
+            <label className="flex items-center gap-2 text-xs font-bold text-gray-700 cursor-pointer">
+              <input type="radio" checked={mode === 'json'} onChange={() => setMode('json')} className="accent-rose-600" />
+              ตามที่ระบุ stage_order ใน JSON (ข้อที่ไม่ระบุจะต่อท้าย) — ถ้าเลขซ้ำ เข้าไปกด ▲▼ ที่หน้าจัดการเพื่อเรียงเลขใหม่
             </label>
           </div>
 
-          {/* ตัวอย่างวันที่ที่จะบันทึก */}
           {parsed.error && jsonInput.trim() && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-rose-700 text-xs font-bold">
-              ⚠️ {parsed.error}
-            </div>
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-rose-700 text-xs font-bold">⚠️ {parsed.error}</div>
           )}
           {parsed.rows.length > 0 && (
             <div className="p-4 bg-gray-50 border border-gray-200 rounded-2xl space-y-2">
-              <p className="text-xs font-extrabold text-gray-700">
-                👁️ ตัวอย่างที่จะบันทึก {parsed.rows.length} ภารกิจ
-                {undatedCount > 0 && ` (ใช้วันจากข้อ 3 จำนวน ${undatedCount} ภารกิจ)`}
-              </p>
+              <p className="text-xs font-extrabold text-gray-700">👁️ ตัวอย่างที่จะบันทึก {parsed.rows.length} ด่าน</p>
               <ul className="space-y-1 text-xs text-gray-600">
-                {parsed.rows.slice(0, 8).map((r: any, i: number) => (
+                {parsed.rows.slice(0, 10).map((r: any, i: number) => (
                   <li key={i} className="flex gap-2">
-                    <span className="font-mono font-bold text-rose-600 shrink-0">{r._day}</span>
+                    <span className="font-mono font-bold text-rose-600 shrink-0 w-12">#{r.stage_order}</span>
+                    <span className="shrink-0">{r.emoji}{r.is_boss ? '👑' : ''}</span>
                     <span className="truncate">{r.title || '(ไม่มี title)'}</span>
-                    {r._endDay && <span className="text-orange-600 shrink-0">⏰ ถึง {r._endDay}</span>}
                   </li>
                 ))}
               </ul>
-              {parsed.rows.length > 8 && (
-                <p className="text-[11px] text-gray-400 font-bold">…และอีก {parsed.rows.length - 8} ภารกิจ</p>
-              )}
+              {parsed.rows.length > 10 && <p className="text-[11px] text-gray-400 font-bold">…และอีก {parsed.rows.length - 10} ด่าน</p>}
             </div>
           )}
 
-          {message && (
-            <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-purple-900 text-xs font-bold animate-fadeIn">
-              {message}
-            </div>
-          )}
+          {message && <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-purple-900 text-xs font-bold">{message}</div>}
 
           <button
             onClick={handleSaveQuests}

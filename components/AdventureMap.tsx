@@ -16,6 +16,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AvatarDisplay } from '@/components/AvatarDisplay'
+import { CoinIcon } from '@/components/CoinIcon'
 
 type MapStage = {
   id: string | number
@@ -24,6 +25,11 @@ type MapStage = {
   min_player_level: number
   wins?: number
   is_boss?: boolean
+  /** ถ้าใส่ = ด่านนี้ถูกล็อกด้วยเหตุผลอื่นนอกจากเลเวล (เช่น 'หมดเขต') และจะแสดงข้อความนี้แทน Lv. */
+  lock_reason?: string
+  /** ถ้าส่งมา = แสดงชื่อด่านเต็มๆ + เหรียญ/XP ใต้ด่านเพื่อสร้างแรงจูงใจ (ใช้ในแผนที่ภารกิจ) */
+  reward_coins?: number
+  reward_xp?: number
 }
 
 type Props = {
@@ -36,6 +42,8 @@ type Props = {
   /** คนที่พิชิตแต่ละด่านแล้ว: { [stage_id]: user[] } (ผู้ใช้ปัจจุบันจะถูกนำมาไว้หน้าสุดของกลุ่มให้เอง ไม่ซ้ำ) — ไม่ส่ง = ไม่แสดง */
   clearedBy?: Record<string, any[]> | null
   onSfx?: (name: 'whoosh' | 'combo' | 'tick') => void
+  /** true = ขยายขนาดด่าน/ระยะห่างตามความกว้างของจอ (จอใหญ่ได้แผนที่ใหญ่ขึ้น) — ไม่ส่ง = ขนาดเดิมทุกอย่าง */
+  responsive?: boolean
 }
 
 type Theme = { name: string; icon: string; bg: string; deco: string[]; text: string }
@@ -78,13 +86,34 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
 // จำว่าเด็กแต่ละคนเคยอยู่ด่านไหน เพื่อเล่นแอนิเมชันเดินไปด่านใหม่ตอนกลับมาที่แผนที่
 const lastFrontier: Record<string, string> = {}
 
-export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy }: Props) {
+export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy, responsive }: Props) {
+  // ตัวคูณพื้นที่แผนที่ (ระยะห่างด่าน/โซน/ฉากตกแต่ง): กว้าง ≤480px = 1 (เหมือนเดิม), กว้างขึ้นขยายสูงสุด 2.2 เท่า — ขนาดไอคอนด่านไม่เปลี่ยน
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [k, setK] = useState(1)
+  useEffect(() => {
+    if (!responsive) {
+      setK(1)
+      return
+    }
+    const el = wrapRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => setK(Math.min(2.2, Math.max(1, e.contentRect.width / 480))))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [responsive])
+  const NODE_S = NODE // ไอคอนด่านคงขนาดเดิม
+  const BOSS_S = BOSS
+  // โหมดแสดงรางวัลใต้ด่าน: เพิ่มระยะห่างแนวตั้งให้พอดีกับป้ายหัวข้อ + รางวัล
+  const rich = stages.some((s) => s.reward_coins != null || s.reward_xp != null)
+  const stepBase = rich ? STEP + 38 : STEP
+  const sc = k // alias (ในลูปตกแต่งมีตัวแปร k ของมันเอง)
+
   const total = stages.length
   const zoneSize = total <= 5 ? Math.max(1, total) : total <= 9 ? 3 : 5
 
   const info = useMemo(() => {
     const cleared = stages.map((s) => (s.wins || 0) > 0)
-    const locked = stages.map((s) => level < s.min_player_level)
+    const locked = stages.map((s) => level < s.min_player_level || !!s.lock_reason)
     const frontier = stages.findIndex((_, i) => !cleared[i] && !locked[i])
     let marker = frontier
     if (marker < 0) {
@@ -103,27 +132,27 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
 
   const layout = useMemo(() => {
     const pts: { x: number; y: number; zone: number; boss: boolean }[] = []
-    let y = FIRST_Y
+    let y = FIRST_Y * k
     stages.forEach((s, i) => {
       const zone = Math.floor(i / zoneSize)
-      if (i > 0 && i % zoneSize === 0) y += ZONE_GAP
+      if (i > 0 && i % zoneSize === 0) y += ZONE_GAP * k
       const boss = s.is_boss ?? (i % zoneSize === zoneSize - 1 && (zoneSize >= 3 || i === total - 1))
       const x = boss ? 50 : 50 + 25 * Math.sin(i * 1.35 + 0.6)
       pts.push({ x, y, zone, boss })
-      y += boss ? STEP + 12 : STEP
+      y += (boss ? stepBase + 12 : stepBase) * k
     })
     const zones: { zone: number; top: number; bottom: number; first: number; last: number }[] = []
     pts.forEach((p, i) => {
       const z = zones[p.zone]
-      if (!z) zones[p.zone] = { zone: p.zone, top: p.y - 90, bottom: p.y + 66, first: i, last: i }
+      if (!z) zones[p.zone] = { zone: p.zone, top: p.y - 90 * k, bottom: p.y + (rich ? 104 : 66) * k, first: i, last: i }
       else {
-        z.bottom = p.y + 66
+        z.bottom = p.y + (rich ? 104 : 66) * k
         z.last = i
       }
     })
-    const height = (pts.length ? pts[pts.length - 1].y : FIRST_Y) + 130
+    const height = (pts.length ? pts[pts.length - 1].y : FIRST_Y * k) + 130 * k
     return { pts, zones, height }
-  }, [stages, zoneSize, total])
+  }, [stages, zoneSize, total, k, rich])
 
   // ───── ตำแหน่งตัวละคร + แอนิเมชันเดินไปด่านใหม่ ─────
   const userKey = String(student?.id ?? 'me')
@@ -222,7 +251,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
   }
 
   return (
-    <div className="space-y-3">
+    <div ref={wrapRef} className="space-y-3">
       <style>{`
         @keyframes am-pulse{0%,100%{box-shadow:0 0 0 0 rgba(217,70,239,.55)}50%{box-shadow:0 0 0 14px rgba(217,70,239,0)}}
         @keyframes am-bounce{0%,100%{transform:translate(-50%,0)}50%{transform:translate(-50%,-8px)}}
@@ -251,7 +280,9 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
             ? `📍 ด่านถัดไป: ${cur.emoji} ${cur.name} • ${themeOf(curZone).icon} ${zoneName(curZone)}`
             : info.clearedCount >= total
               ? '🌟 พิชิตครบทุกด่านแล้ว! สุดยอดนักล่าอสูร'
-              : '🔒 ด่านต่อไปต้องเลเวลสูงขึ้น เล่นด่านเดิมเพื่อสะสม XP ได้เลย'}
+              : stages.some((s) => s.lock_reason)
+                ? '🔒 ด่านถัดไปยังไม่เปิด รอคุณครูปลดล็อกนะ'
+                : '🔒 ด่านต่อไปต้องเลเวลสูงขึ้น เล่นด่านเดิมเพื่อสะสม XP ได้เลย'}
         </p>
       </div>
 
@@ -274,7 +305,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                     key={k}
                     aria-hidden="true"
                     className="absolute pointer-events-none am-anim"
-                    style={{ left: `${left}%`, top, fontSize: 22 + ((k * 5) % 12), opacity: lockedZone ? 0.35 : 0.8, animation: `am-sway ${3 + (k % 3)}s ease-in-out ${(k % 4) * 0.4}s infinite` }}
+                    style={{ left: `${left}%`, top, fontSize: (22 + ((k * 5) % 12)) * Math.min(sc, 1.6), opacity: lockedZone ? 0.35 : 0.8, animation: `am-sway ${3 + (k % 3)}s ease-in-out ${(k % 4) * 0.4}s infinite` }}
                   >
                     {th.deco[k % th.deco.length]}
                   </span>
@@ -289,7 +320,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
         })}
 
         {/* ป้ายเริ่มต้น */}
-        <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow" style={{ top: pts[0].y - 64 }}>
+        <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow" style={{ top: pts[0].y - 64 * k }}>
           🚩 จุดเริ่มต้น
         </div>
 
@@ -307,7 +338,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
           const isCleared = info.cleared[i]
           const isLocked = info.locked[i]
           const isCurrent = i === info.frontier
-          const size = p.boss ? BOSS : NODE
+          const size = p.boss ? BOSS_S : NODE_S
           const friends = (clearedBy?.[String(s.id)] || []).filter((u: any) => u && u.id !== student?.id)
           // ตัวเราเอง: ยืนข้างด่านที่เราพิชิตแล้ว (ถ้าตัวละครกำลังยืนบนด่านนี้อยู่ ไม่ต้องซ้ำ)
           const showMe = !!student && isCleared && i !== markerIdx
@@ -327,12 +358,12 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                 nodeRefs.current[i] = el
               }}
               className="absolute"
-              style={{ left: `${p.x}%`, top: p.y, transform: 'translate(-50%,-50%)', width: 120, zIndex: 5 }}
+              style={{ left: `${p.x}%`, top: p.y, transform: 'translate(-50%,-50%)', width: rich ? 160 : 120, zIndex: 5 }}
             >
               <div className="flex flex-col items-center">
                 <button
                   type="button"
-                  aria-label={`${s.name}${isLocked ? ` (ต้องถึงเลเวล ${s.min_player_level})` : isCleared ? ' (ผ่านแล้ว)' : ''}`}
+                  aria-label={`${s.name}${isLocked ? ` (${s.lock_reason ?? `ต้องถึงเลเวล ${s.min_player_level}`})` : isCleared ? ' (ผ่านแล้ว)' : ''}`}
                   onClick={() => {
                     onSfx?.('tick')
                     onSelect(s)
@@ -373,13 +404,37 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                       </span>
                     ))}
                 </button>
+                {rich ? (
+                  <>
+                    <p
+                      className={`mt-1.5 px-2.5 py-0.5 rounded-xl text-[11px] leading-snug font-black max-w-[156px] text-center shadow-sm ${
+                        isCurrent ? 'bg-fuchsia-600 text-white' : isLocked ? 'bg-white/70 text-gray-500' : 'bg-white/90 text-gray-800'
+                      }`}
+                      style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+                      title={s.name}
+                    >
+                      {isCurrent ? '👉 ' : ''}
+                      {s.name}
+                    </p>
+                    {isLocked && <span className="mt-0.5 px-2 rounded-full bg-white/80 text-[9px] font-black text-gray-500">🔒 {s.lock_reason ?? `Lv.${s.min_player_level}`}</span>}
+                    {(s.reward_coins != null || s.reward_xp != null) && (
+                      <div className={`mt-1 flex items-center gap-1 text-[10px] font-black ${isLocked ? 'opacity-60' : ''}`}>
+                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-yellow-100 text-yellow-800 border border-yellow-300 shadow-sm">
+                          <CoinIcon className="w-3 h-3" />+{s.reward_coins ?? 0}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-300 shadow-sm">✨ +{s.reward_xp ?? 0} XP</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
                 <p
                   className={`mt-1.5 px-2 py-0.5 rounded-full text-[10px] font-black max-w-[120px] truncate shadow-sm ${
                     isCurrent ? 'bg-fuchsia-600 text-white' : isLocked ? 'bg-white/70 text-gray-500' : 'bg-white/90 text-gray-800'
                   }`}
                 >
-                  {isLocked ? `🔒 Lv.${s.min_player_level}` : isCurrent ? '👉 ลุยเลย!' : s.name}
+                  {isLocked ? `🔒 ${s.lock_reason ?? `Lv.${s.min_player_level}`}` : isCurrent ? '👉 ลุยเลย!' : s.name}
                 </p>
+                )}
                 {p.boss && !isLocked && <span className="mt-0.5 px-2 rounded-full bg-rose-600 text-white text-[9px] font-black">BOSS</span>}
                 {isCleared && starOf(s.id) != null && (
                   <div className="mt-0.5 flex gap-0.5 text-[11px] leading-none" style={stamped === i ? { animation: 'am-pop .7s ease-out' } : undefined}>
@@ -417,7 +472,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
             className="absolute pointer-events-none"
             style={{
               left: `${pts[markerIdx].x}%`,
-              top: pts[markerIdx].y - (pts[markerIdx].boss ? BOSS : NODE) / 2 - 30,
+              top: pts[markerIdx].y - (pts[markerIdx].boss ? BOSS_S : NODE_S) / 2 - 30,
               transition: 'left 1.1s ease-in-out, top 1.1s ease-in-out',
               zIndex: 8,
             }}

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, use, Suspense } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import confetti from 'canvas-confetti'
 import 'katex/dist/katex.min.css'
@@ -19,6 +19,12 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const resolvedParams = use(params)
   const setId = resolvedParams.setId
   const router = useRouter()
+  const searchParams = useSearchParams()
+
+  // 🗺️ ทำภารกิจพิเศษ (มาจากแผนที่ภารกิจ หรือชุดนี้ผูกกับภารกิจ) -> จบ/ออกแล้วกลับไปแผนที่ภารกิจ ไม่ใช่แดชบอร์ด
+  const [isQuestSet, setIsQuestSet] = useState(false)
+  const backPath = searchParams.get('from') === 'quests' || isQuestSet ? '/quests' : '/dashboard'
+  const backNoun = backPath === '/quests' ? 'แผนที่ภารกิจ' : 'แดชบอร์ดหลัก'
 
   const [student, setStudent] = useState<any>(null)
   const [problemSet, setProblemSet] = useState<any>(null)
@@ -557,6 +563,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
         if (questErr) {
           console.error('award_special_quest failed:', questErr)
         } else if (questRes?.ok && questRes.has_quest) {
+          setIsQuestSet(true)
           const qTitle = questRes.quest_title
           if (questRes.awarded) {
             bonusXP += questRes.xp || 0
@@ -746,10 +753,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
             )}
 
             <button
-              onClick={() => router.push('/dashboard')}
+              onClick={() => router.push(backPath)}
               className="w-full py-3.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-extrabold rounded-2xl shadow-lg shadow-purple-200 transition cursor-pointer"
             >
-              🏠 กลับสู่หน้าแดชบอร์ดหลัก
+              {backPath === '/quests' ? '🗺️' : '🏠'} กลับสู่{backNoun}
             </button>
           </div>
         </div>
@@ -759,7 +766,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
       <header className="bg-white/80 backdrop-blur-md shadow-sm border-b border-indigo-100 px-6 py-4 sticky top-0 z-10">
         <div className="max-w-3xl mx-auto flex justify-between items-center">
           <button
-            onClick={() => router.push('/dashboard')}
+            onClick={() => router.push(backPath)}
             className="text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
           >
             ← ออกภารกิจ

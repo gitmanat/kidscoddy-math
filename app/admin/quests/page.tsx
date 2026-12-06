@@ -19,6 +19,9 @@ export default function AdminQuestsListPage() {
     reward_coins: 0,
     reward_xp: 0,
     target_set_id: '',
+    stage_order: 1,
+    emoji: '🎯',
+    is_boss: 'auto',
   })
   const [saving, setSaving] = useState(false)
 
@@ -31,8 +34,56 @@ export default function AdminQuestsListPage() {
     reward_coins: 50,
     reward_xp: 100,
     is_active: true,
+    stage_order: 1,
+    emoji: '🎯',
+    is_boss: 'auto',
   })
   const [creating, setCreating] = useState(false)
+
+  // ---------- ลำดับด่าน ----------
+  const sortQuests = (list: any[]) =>
+    [...list].sort(
+      (a, b) =>
+        (a.stage_order ?? 1e9) - (b.stage_order ?? 1e9) || String(a.created_at).localeCompare(String(b.created_at))
+    )
+  const nextStageOrder = () => Math.max(0, ...quests.map((q) => q.stage_order || 0)) + 1
+  const toBoss = (v: string) => (v === 'boss' ? true : v === 'normal' ? false : null)
+  const bossToStr = (b: boolean | null | undefined) => (b === true ? 'boss' : b === false ? 'normal' : 'auto')
+
+  // เลขลำดับใหม่ 1..N ให้ทั้งรายการ แล้วบันทึกเฉพาะแถวที่เลขเปลี่ยน
+  const saveOrder = async (list: any[], base: any[] = quests) => {
+    const numbered = list.map((q, i) => ({ ...q, stage_order: i + 1 }))
+    const changed = numbered.filter((q) => base.find((x) => x.id === q.id)?.stage_order !== q.stage_order)
+    if (changed.length) {
+      const { error } = await supabase
+        .from('special_quests')
+        .upsert(
+          changed.map((q) => ({ id: q.id, title: q.title, target_set_id: q.target_set_id, stage_order: q.stage_order })),
+          { onConflict: 'id' }
+        )
+      if (error) {
+        alert('บันทึกลำดับไม่สำเร็จ: ' + error.message)
+        return
+      }
+    }
+    setQuests(numbered)
+  }
+  const moveQuest = (id: string, dir: -1 | 1) => {
+    const list = sortQuests(quests)
+    const i = list.findIndex((q) => q.id === id)
+    const j = i + dir
+    if (i < 0 || j < 0 || j >= list.length) return
+    ;[list[i], list[j]] = [list[j], list[i]]
+    saveOrder(list)
+  }
+  const moveQuestTo = (list: any[], id: string, pos: number) => {
+    const arr = sortQuests(list)
+    const i = arr.findIndex((q) => q.id === id)
+    if (i < 0) return
+    const [item] = arr.splice(i, 1)
+    arr.splice(Math.min(Math.max(pos, 1), arr.length + 1) - 1, 0, item)
+    saveOrder(arr, list)
+  }
 
   useEffect(() => {
     fetchAdminQuests()
@@ -44,7 +95,8 @@ export default function AdminQuestsListPage() {
       const { data: questsData, error: questsErr } = await supabase
         .from('special_quests')
         .select('*')
-        .order('created_at', { ascending: false })
+        .order('stage_order', { ascending: true, nullsFirst: false })
+        .order('created_at', { ascending: true })
 
       if (questsErr) throw questsErr
 
@@ -101,6 +153,9 @@ export default function AdminQuestsListPage() {
         reward_coins: Number(createForm.reward_coins) || 0,
         reward_xp: Number(createForm.reward_xp) || 0,
         is_active: createForm.is_active,
+        stage_order: Number(createForm.stage_order) || nextStageOrder(),
+        emoji: createForm.emoji.trim() || '🎯',
+        is_boss: toBoss(createForm.is_boss),
       }
 
       const { data, error } = await supabase
@@ -117,7 +172,9 @@ export default function AdminQuestsListPage() {
         problem_sets: selectedSet ? { id: selectedSet.id, title: selectedSet.title } : null,
       }
 
-      setQuests([newQuestWithSet, ...quests])
+      const withNew = sortQuests([...quests, newQuestWithSet])
+      setQuests(withNew)
+      if (newQuestWithSet.stage_order <= quests.length) saveOrder(withNew, withNew) // แทรกกลางรายการ -> เรียงเลขใหม่
       setIsCreateModalOpen(false)
       setCreateForm({
         title: '',
@@ -126,6 +183,9 @@ export default function AdminQuestsListPage() {
         reward_coins: 50,
         reward_xp: 100,
         is_active: true,
+        stage_order: 1,
+        emoji: '🎯',
+        is_boss: 'auto',
       })
     } catch (err: any) {
       alert('สร้างภารกิจไม่สำเร็จ: ' + err.message)
@@ -142,6 +202,9 @@ export default function AdminQuestsListPage() {
       reward_coins: quest.reward_coins ?? 0,
       reward_xp: quest.reward_xp ?? 0,
       target_set_id: quest.target_set_id || '',
+      stage_order: quest.stage_order ?? 1,
+      emoji: quest.emoji || '🎯',
+      is_boss: bossToStr(quest.is_boss),
     })
   }
 
@@ -162,6 +225,8 @@ export default function AdminQuestsListPage() {
         description: editForm.description.trim(),
         reward_coins: Number(editForm.reward_coins) || 0,
         reward_xp: Number(editForm.reward_xp) || 0,
+        emoji: editForm.emoji.trim() || '🎯',
+        is_boss: toBoss(editForm.is_boss),
       }
 
       if (editForm.target_set_id) {
@@ -176,18 +241,22 @@ export default function AdminQuestsListPage() {
       if (error) throw error
 
       const selectedSet = problemSets.find((ps) => ps.id === editForm.target_set_id)
-      setQuests(
-        quests.map((q) =>
-          q.id === id
-            ? {
-                ...q,
-                ...updatePayload,
-                problem_sets: selectedSet ? { id: selectedSet.id, title: selectedSet.title } : q.problem_sets,
-              }
-            : q
-        )
+      const updated = quests.map((q) =>
+        q.id === id
+          ? {
+              ...q,
+              ...updatePayload,
+              problem_sets: selectedSet ? { id: selectedSet.id, title: selectedSet.title } : q.problem_sets,
+            }
+          : q
       )
+      setQuests(updated)
       setEditingId(null)
+      // เปลี่ยนเลขด่าน -> ย้ายตำแหน่งแล้วเรียงเลขใหม่ทั้งหมด
+      const oldPos = quests.find((q) => q.id === id)?.stage_order
+      if (Number(editForm.stage_order) && Number(editForm.stage_order) !== oldPos) {
+        moveQuestTo(updated, id, Number(editForm.stage_order))
+      }
     } catch (err: any) {
       alert('บันทึกการแก้ไขไม่สำเร็จ: ' + err.message)
     } finally {
@@ -236,11 +305,14 @@ export default function AdminQuestsListPage() {
         <div className="flex flex-col md:flex-row justify-between items-center bg-white/90 backdrop-blur-md p-6 rounded-3xl shadow-sm border border-indigo-100 gap-4">
           <div>
             <h1 className="text-xl font-black text-gray-800">🛠️ Admin: จัดการภารกิจพิเศษ (Special Quests)</h1>
-            <p className="text-xs text-gray-500 mt-1">สร้างภารกิจใหม่แบบ Manual หรืออัปโหลด JSON พร้อมแก้ไขชื่อและรางวัลได้ทันที</p>
+            <p className="text-xs text-gray-500 mt-1">กำหนดลำดับด่านบนแผนที่ (เลื่อน ▲▼ หรือพิมพ์เลขด่าน) สร้างแบบ Manual หรืออัปโหลด JSON</p>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
             <button
-              onClick={() => setIsCreateModalOpen(true)}
+              onClick={() => {
+                setCreateForm((f) => ({ ...f, stage_order: nextStageOrder() }))
+                setIsCreateModalOpen(true)
+              }}
               className="px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white text-xs font-extrabold rounded-xl shadow transition cursor-pointer"
             >
               ✍️ + สร้างภารกิจ (Manual)
@@ -271,6 +343,7 @@ export default function AdminQuestsListPage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-gray-100 text-xs font-black text-gray-500">
+                    <th className="py-3 px-4">ด่านบนแผนที่</th>
                     <th className="py-3 px-4">ชื่อภารกิจ</th>
                     <th className="py-3 px-4">ชุดโจทย์ที่ผูก</th>
                     <th className="py-3 px-4">รางวัล</th>
@@ -287,6 +360,50 @@ export default function AdminQuestsListPage() {
                         key={q.id}
                         className={`transition ${isEditing ? 'bg-indigo-50/70' : 'hover:bg-indigo-50/30'}`}
                       >
+                        <td className="py-4 px-4 align-top">
+                          {isEditing ? (
+                            <div className="space-y-1.5 min-w-[130px]">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={editForm.emoji}
+                                  maxLength={4}
+                                  onChange={(e) => setEditForm({ ...editForm, emoji: e.target.value })}
+                                  className="w-12 px-2 py-1 text-center bg-white border border-indigo-300 rounded-lg text-base"
+                                />
+                                <span className="text-[10px] text-gray-400">ด่านที่</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={editForm.stage_order}
+                                  onChange={(e) => setEditForm({ ...editForm, stage_order: Number(e.target.value) })}
+                                  className="w-16 px-2 py-1 bg-white border border-indigo-300 rounded-lg text-xs font-black text-indigo-700"
+                                />
+                              </div>
+                              <select
+                                value={editForm.is_boss}
+                                onChange={(e) => setEditForm({ ...editForm, is_boss: e.target.value })}
+                                className="w-full px-2 py-1 bg-white border border-indigo-300 rounded-lg text-[11px] font-bold text-gray-700"
+                              >
+                                <option value="auto">บอส: อัตโนมัติ (ท้ายโซน)</option>
+                                <option value="boss">👑 เป็นบอส</option>
+                                <option value="normal">ด่านปกติ</option>
+                              </select>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="text-xl">{q.emoji || '🎯'}</span>
+                              <span className="font-black text-purple-700 min-w-[2.5rem]">
+                                #{q.stage_order ?? '-'}
+                                {q.is_boss && ' 👑'}
+                              </span>
+                              <div className="flex flex-col">
+                                <button onClick={() => moveQuest(q.id, -1)} title="เลื่อนขึ้น" className="text-[10px] leading-none px-1.5 py-0.5 rounded bg-gray-100 hover:bg-indigo-100 cursor-pointer">▲</button>
+                                <button onClick={() => moveQuest(q.id, 1)} title="เลื่อนลง" className="text-[10px] leading-none px-1.5 py-0.5 mt-0.5 rounded bg-gray-100 hover:bg-indigo-100 cursor-pointer">▼</button>
+                              </div>
+                            </div>
+                          )}
+                        </td>
                         <td className="py-4 px-4 align-top">
                           {isEditing ? (
                             <div className="space-y-2 min-w-[200px]">
@@ -486,6 +603,41 @@ export default function AdminQuestsListPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="grid grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-extrabold text-gray-700 mb-1">ไอคอนด่าน</label>
+                  <input
+                    type="text"
+                    maxLength={4}
+                    value={createForm.emoji}
+                    onChange={(e) => setCreateForm({ ...createForm, emoji: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-center text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-extrabold text-gray-700 mb-1">ด่านที่</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={createForm.stage_order}
+                    onChange={(e) => setCreateForm({ ...createForm, stage_order: Number(e.target.value) })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 font-black text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-extrabold text-gray-700 mb-1">บอส</label>
+                  <select
+                    value={createForm.is_boss}
+                    onChange={(e) => setCreateForm({ ...createForm, is_boss: e.target.value })}
+                    className="w-full px-2.5 py-2.5 rounded-xl border border-gray-200 font-bold text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="auto">อัตโนมัติ</option>
+                    <option value="boss">👑 บอส</option>
+                    <option value="normal">ปกติ</option>
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
