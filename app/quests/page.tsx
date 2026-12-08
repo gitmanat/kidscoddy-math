@@ -250,7 +250,7 @@ export default function SpecialQuestsPage() {
             <p className="text-sm font-bold text-gray-600">ยังไม่มีด่านภารกิจ รอติดตามประกาศจากคุณครูได้เลย!</p>
           </div>
         ) : (
-          <AdventureMap responsive strictPath currentId={currentId} stages={stages} level={student?.level ?? 1} student={student} stars={stars} clearedBy={questCompletionsByQuest} onSelect={(s: any) => setSelectedId(s.id)} />
+          <AdventureMap responsive strictPath compact currentId={currentId} stages={stages} level={student?.level ?? 1} student={student} stars={stars} clearedBy={questCompletionsByQuest} onSelect={(s: any) => setSelectedId(s.id)} />
         )}
       </main>
 

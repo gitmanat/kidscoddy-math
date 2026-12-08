@@ -50,6 +50,8 @@ type Props = {
   currentId?: string | number | null
   /** true = เส้นสีเขียวเฉพาะช่วงระหว่างด่านที่ "ผ่านทั้งสองด่าน" เท่านั้น (ใช้กับแผนที่ที่เล่นข้ามด่านได้) */
   strictPath?: boolean
+  /** true = โหมดชิด: ระยะห่างแนวตั้งคำนวณจากความสูงจริงของป้ายใต้ด่าน ไม่ขยายตามความกว้างจอ (ใช้กับแผนที่ที่ต้องการเห็นภาพรวมเยอะๆ) — ไม่ส่ง = เหมือนเดิม */
+  compact?: boolean
 }
 
 type Theme = { name: string; icon: string; bg: string; deco: string[]; text: string }
@@ -89,29 +91,126 @@ function MiniAvatars({ users, perRow = 6, meId, onClick }: { users: any[]; perRo
   )
 }
 
+// ───── โหมดชิด (compact): คำนวณตำแหน่งด่านจาก "ความสูงจริงของป้ายใต้ด่าน" แทนการใช้ระยะคงที่ × ความกว้างจอ ─────
+// ด่านที่อยู่คนละฝั่งซ้าย-ขวาพอ (ไม่ทับกันในแนวนอน) จะขยับเข้าใกล้กันในแนวตั้งได้ ด่านที่ซ้อนกันจะถูกกันไม่ให้ทับ
+type CompactResult = {
+  pts: { x: number; y: number; zone: number; boss: boolean }[]
+  zones: { zone: number; top: number; bottom: number; first: number; last: number }[]
+  height: number
+  hs: number[]
+}
+function computeCompactLayout(args: {
+  stages: MapStage[]
+  level: number
+  student: any
+  stars?: Record<string, { stars: number }> | null
+  clearedBy?: Record<string, any[]> | null
+  zoneSize: number
+  total: number
+  W: number
+}): CompactResult {
+  const { stages, level, student, stars, clearedBy, zoneSize, total, W } = args
+  const GAP = 12 // ช่องว่างขั้นต่ำระหว่างป้ายของสองด่านที่ซ้อนกัน
+  const MIN_STEP = 90 // ระยะแนวตั้งขั้นต่ำระหว่างด่านติดกัน (กันเส้นทางแออัด)
+  const ZONE_PAD = 44 // พื้นที่ป้ายชื่อโซนเหนือด่านแรกของโซน
+  const TOP_PAD = 76 // ป้ายโซน + ป้าย "จุดเริ่มต้น" ด้านบนสุดของแผนที่
+  const SIDE = 80 // ครึ่งความกว้างของป้ายใต้ด่าน (max 160px)
+  const px = (x: number) => (x * W) / 100
+
+  const rows = stages.map((s, i) => {
+    const boss = s.is_boss ?? (i % zoneSize === zoneSize - 1 && (zoneSize >= 3 || i === total - 1))
+    const x = boss ? 50 : 50 + 25 * Math.sin(i * 1.35 + 0.6)
+    const size = boss ? BOSS : NODE
+    const cleared = (s.wins || 0) > 0
+    const locked = level < s.min_player_level || !!s.lock_reason
+    const friends = (clearedBy?.[String(s.id)] || []).filter((u: any) => u && u.id !== student?.id).length
+    const standing = friends + (cleared && student ? 1 : 0)
+
+    // ความสูงของบล็อกด่าน (ปุ่มวงกลม + ป้ายชื่อ + รางวัล + ความคืบหน้า + ดาว) — ประเมินแบบเผื่อไว้เล็กน้อย
+    let h = size
+    h += (s.name || '').length > 20 ? 40 : 25
+    if (locked) h += 16
+    if (s.reward_coins != null || s.reward_xp != null) h += 26
+    if (!cleared && s.progress && s.progress.total > 0) h += s.progress.done > 0 ? 34 : 20
+    if (boss && !locked) h += 16
+    if (cleared && stars?.[String(s.id)]?.stars != null) h += 14
+    if (cleared && (s.wins || 0) > 1) h += 16
+
+    const up = h / 2 + (boss ? 20 : 6) // เผื่อมงกุฎ/เลขด่านที่ยื่นเหนือปุ่ม
+    const down = h / 2
+    // กลุ่มอวาตาร์ที่ยืนข้างด่าน (ด้านที่ใกล้กลางจอ) ทำให้ด้านนั้นกว้างขึ้น
+    const inner = standing > 0 ? size / 2 + 6 + Math.min(standing, 6) * 21 + 22 : 0
+    const left = Math.max(SIDE, x > 50 ? inner : 0)
+    const right = Math.max(SIDE, x <= 50 ? inner : 0)
+    return { boss, x, h, up, down, left, right }
+  })
+
+  const ys: number[] = []
+  const zoneMaxBottom: number[] = []
+  const zoneMinTop: number[] = []
+  const pts: CompactResult['pts'] = []
+
+  rows.forEach((r, i) => {
+    const zone = Math.floor(i / zoneSize)
+    let y = i === 0 ? 0 : ys[i - 1] + MIN_STEP
+    for (let j = Math.max(0, i - 8); j < i; j++) {
+      const a = rows[j]
+      const dx = px(r.x) - px(a.x)
+      const overlap = dx >= 0 ? dx < a.right + r.left + 8 : -dx < a.left + r.right + 8
+      if (overlap) y = Math.max(y, ys[j] + a.down + GAP + r.up)
+    }
+    y = Math.max(y, zone === 0 ? TOP_PAD + r.up : (zoneMaxBottom[zone - 1] ?? 0) + ZONE_PAD + r.up)
+    ys[i] = y
+    zoneMaxBottom[zone] = Math.max(zoneMaxBottom[zone] ?? -Infinity, y + r.down + 20)
+    zoneMinTop[zone] = Math.min(zoneMinTop[zone] ?? Infinity, y - r.up - ZONE_PAD)
+    pts.push({ x: r.x, y, zone, boss: r.boss })
+  })
+
+  const zoneCount = Math.ceil(stages.length / zoneSize)
+  const maxBottom = Math.max(...rows.map((r, i) => ys[i] + r.down))
+  const height = maxBottom + 84 // เผื่อป้าย "ปลายทาง" ด้านล่าง
+  const zones: CompactResult['zones'] = []
+  for (let z = 0; z < zoneCount; z++) {
+    const first = z * zoneSize
+    const last = Math.min(stages.length - 1, first + zoneSize - 1)
+    zones.push({
+      zone: z,
+      top: z === 0 ? 0 : zoneMinTop[z],
+      bottom: z === zoneCount - 1 ? height : zoneMinTop[z + 1], // พื้นหลังโซนต่อกันพอดี ไม่มีรอยแยก
+      first,
+      last,
+    })
+  }
+  return { pts, zones, height, hs: rows.map((r) => r.h) }
+}
+
 // จำว่าเด็กแต่ละคนเคยอยู่ด่านไหน เพื่อเล่นแอนิเมชันเดินไปด่านใหม่ตอนกลับมาที่แผนที่
 const lastFrontier: Record<string, string> = {}
 
-export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy, responsive, currentId, strictPath }: Props) {
+export default function AdventureMap({ stages, level, student, onSelect, onSfx, stars, clearedBy, responsive, currentId, strictPath, compact: compactProp }: Props) {
   // ตัวคูณพื้นที่แผนที่ (ระยะห่างด่าน/โซน/ฉากตกแต่ง): กว้าง ≤480px = 1 (เหมือนเดิม), กว้างขึ้นขยายสูงสุด 2.2 เท่า — ขนาดไอคอนด่านไม่เปลี่ยน
   const wrapRef = useRef<HTMLDivElement>(null)
   const [k, setK] = useState(1)
+  const [W, setW] = useState(480) // ความกว้างจริงของแผนที่ (px) ใช้ในโหมดชิดเพื่อเช็กว่าด่านซ้อนกันในแนวนอนหรือไม่
   useEffect(() => {
-    if (!responsive) {
-      setK(1)
-      return
-    }
+    if (!responsive) setK(1)
+    if (!responsive && !compactProp) return
     const el = wrapRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(([e]) => setK(Math.min(2.2, Math.max(1, e.contentRect.width / 480))))
+    const ro = new ResizeObserver(([e]) => {
+      const w = e.contentRect.width
+      setW(w)
+      if (responsive) setK(Math.min(2.2, Math.max(1, w / 480)))
+    })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [responsive])
+  }, [responsive, compactProp])
   const NODE_S = NODE // ไอคอนด่านคงขนาดเดิม
   const BOSS_S = BOSS
   // โหมดแสดงรางวัลใต้ด่าน: เพิ่มระยะห่างแนวตั้งให้พอดีกับป้ายหัวข้อ + รางวัล
   const rich = stages.some((s) => s.reward_coins != null || s.reward_xp != null)
   const stepBase = rich ? STEP + 54 : STEP
+  const compact = !!compactProp && rich // โหมดชิดใช้ได้เมื่อมีป้ายรางวัลใต้ด่าน (หน้าแผนที่ภารกิจ)
   const sc = k // alias (ในลูปตกแต่งมีตัวแปร k ของมันเอง)
 
   const total = stages.length
@@ -150,6 +249,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
   }, [stages, level, currentId])
 
   const layout = useMemo(() => {
+    if (compact) return computeCompactLayout({ stages, level, student, stars, clearedBy, zoneSize, total, W })
     const pts: { x: number; y: number; zone: number; boss: boolean }[] = []
     let y = FIRST_Y * k
     stages.forEach((s, i) => {
@@ -170,8 +270,8 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
       }
     })
     const height = (pts.length ? pts[pts.length - 1].y : FIRST_Y * k) + 130 * k
-    return { pts, zones, height }
-  }, [stages, zoneSize, total, k, rich])
+    return { pts, zones, height, hs: [] as number[] }
+  }, [stages, zoneSize, total, k, rich, compact, level, student, stars, clearedBy, W])
 
   // ───── ตำแหน่งตัวละคร + แอนิเมชันเดินไปด่านใหม่ ─────
   const userKey = String(student?.id ?? 'me')
@@ -235,7 +335,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
 
   if (!stages.length) return null
 
-  const { pts, zones, height } = layout
+  const { pts, zones, height, hs } = layout
   const cur = stages[info.marker]
   const curZone = pts[info.marker]?.zone ?? 0
   const pct = Math.round((info.clearedCount / total) * 100)
@@ -342,7 +442,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
         })}
 
         {/* ป้ายเริ่มต้น */}
-        <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow" style={{ top: pts[0].y - 64 * k }}>
+        <div className="absolute left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow" style={{ top: compact ? 38 : pts[0].y - 64 * k }}>
           🚩 จุดเริ่มต้น
         </div>
 
@@ -449,7 +549,7 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
                     )}
                     {!isCleared && s.progress && s.progress.total > 0 &&
                       (s.progress.done > 0 ? (
-                        <div className="mt-1 w-[112px]">
+                        <div className={`mt-1 ${compact ? 'w-[150px]' : 'w-[112px]'}`}>
                           <div className="h-1.5 rounded-full bg-white/80 border border-white overflow-hidden">
                             <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500" style={{ width: `${Math.min(100, (s.progress.done / s.progress.total) * 100)}%` }} />
                           </div>
@@ -507,7 +607,9 @@ export default function AdventureMap({ stages, level, student, onSelect, onSfx, 
             className="absolute pointer-events-none"
             style={{
               left: `${pts[markerIdx].x}%`,
-              top: pts[markerIdx].y - (pts[markerIdx].boss ? BOSS_S : NODE_S) / 2 - 30,
+              top: compact && hs[markerIdx] != null
+                ? pts[markerIdx].y - hs[markerIdx] / 2 + (pts[markerIdx].boss ? BOSS_S : NODE_S) / 2 - 22 // ให้ตัวละครอยู่กึ่งกลางปุ่มด่านแม้ป้ายใต้ด่านสูงไม่เท่ากัน
+                : pts[markerIdx].y - (pts[markerIdx].boss ? BOSS_S : NODE_S) / 2 - 30,
               transition: 'left 1.1s ease-in-out, top 1.1s ease-in-out',
               zIndex: 8,
             }}
