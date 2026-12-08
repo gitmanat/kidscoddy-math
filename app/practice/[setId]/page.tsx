@@ -32,6 +32,17 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [loading, setLoading] = useState(true)
 
+  // 🧭 จำด่านภารกิจที่เด็กเข้าไปทำล่าสุด ให้แผนที่ภารกิจพาโลโก้กลับมาที่นี่
+  useEffect(() => {
+    if (searchParams.get('from') !== 'quests' || !student?.id) return
+    try {
+      localStorage.setItem(
+        `kidscoddy_last_quest_set_${student.id}`,
+        JSON.stringify({ setId, at: Date.now() })
+      )
+    } catch {}
+  }, [student?.id, setId, searchParams])
+
   const [isSosModalOpen, setIsSosModalOpen] = useState(false)
   const [isKnowledgeOpen, setIsKnowledgeOpen] = useState(false) // 📚 popup ความรู้เรื่องนี้
   const knowledgeBeforeRef = useRef(false) // เด็กเคยเปิดอ่านความรู้ในรอบเข้าหน้านี้แล้วหรือยัง

@@ -122,16 +122,46 @@ export default function SpecialQuestsPage() {
         })
         setSetProgress(prog)
 
-        const { data: att, error: attErr } = await supabase
-          .from('submission_attempts')
-          .select('set_id, created_at')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false })
-          .limit(200)
-        if (!attErr && att) {
-          const hit = att.find((a: any) => setIds.has(a.set_id))
-          if (hit) setLastQuestId(loadedQuests.find((q: any) => q.target_set_id === hit.set_id)?.id ?? null)
+        // ── หาด่านที่ "ทำค้างล่าสุด" ──
+        const questBySet = new Map<string, any>(
+          loadedQuests.filter((q: any) => q.target_set_id).map((q: any) => [q.target_set_id, q])
+        )
+        const recent: { questId: string; t: number }[] = []
+
+        // (ก) log การตอบ: ดึงเฉพาะชุดภารกิจพิเศษ (แบ่งทีละ 80 ชุดกัน URL ยาวเกิน)
+        const idList = Array.from(setIds)
+        for (let i = 0; i < idList.length; i += 80) {
+          const { data: att, error: attErr } = await supabase
+            .from('submission_attempts')
+            .select('set_id, submitted_at') // ← ตรวจชื่อคอลัมน์ให้ตรงกับตารางจริง
+            .eq('user_id', userId)
+            .in('set_id', idList.slice(i, i + 80))
+            .order('submitted_at', { ascending: false })
+            .limit(100)
+          if (attErr) {
+            console.warn('โหลดประวัติการตอบไม่สำเร็จ:', attErr.message)
+            break
+          }
+          att?.forEach((a: any) => {
+            const q = questBySet.get(a.set_id)
+            if (q) recent.push({ questId: q.id, t: Date.parse(a.submitted_at) || 0 })
+          })
         }
+
+        // (ข) ด่านที่เด็กเพิ่งเข้าไปทำบนเครื่องนี้ (จำได้แม้ยังไม่ทันตอบข้อแรก)
+        try {
+          const raw = localStorage.getItem(`kidscoddy_last_quest_set_${userId}`)
+          if (raw) {
+            const { setId, at } = JSON.parse(raw)
+            const q = questBySet.get(setId)
+            if (q) recent.push({ questId: q.id, t: Number(at) || 0 })
+          }
+        } catch {}
+
+        // เลือก "ด่านที่ยังไม่ผ่านที่ทำล่าสุด" ก่อน ถ้าไม่มีค่อยใช้ด่านล่าสุดเฉยๆ
+        recent.sort((a, b) => b.t - a.t)
+        const pick = recent.find((r) => myBest[r.questId] === undefined) ?? recent[0]
+        setLastQuestId(pick?.questId ?? null)
       } catch (e) {
         console.warn('โหลดความคืบหน้ารายข้อไม่สำเร็จ:', e)
       }
