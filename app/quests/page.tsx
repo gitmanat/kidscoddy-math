@@ -191,7 +191,8 @@ export default function SpecialQuestsPage() {
           min_player_level: 0,
           wins: done ? 1 : 0,
           reward_coins: q.reward_coins || 0,
-          progress: setProgress[q.target_set_id] ? { done: setProgress[q.target_set_id].answered, total: setProgress[q.target_set_id].total } : undefined,
+          // ทำแล้ว = ตอบ "ถูก" แล้ว (ข้อที่ตอบผิดยังไม่นับ)
+          progress: setProgress[q.target_set_id] ? { done: setProgress[q.target_set_id].correct, total: setProgress[q.target_set_id].total } : undefined,
           reward_xp: q.reward_xp || 0,
           is_boss: q.is_boss ?? undefined, // null = ให้แผนที่ตั้งบอสท้ายโซนให้เอง
           lock_reason,
@@ -205,7 +206,7 @@ export default function SpecialQuestsPage() {
     if (lastQuestId && quests.some((q) => q.id === lastQuestId)) return lastQuestId
     const partial = quests.find((q) => {
       const pr = setProgress[q.target_set_id]
-      return pr && pr.answered > 0 && pr.answered < pr.total && myBestPercent[q.id] === undefined
+      return pr && pr.answered > 0 && pr.correct < pr.total && myBestPercent[q.id] === undefined
     })
     return partial?.id ?? null
   }, [quests, lastQuestId, setProgress, myBestPercent])
@@ -294,13 +295,15 @@ export default function SpecialQuestsPage() {
               {selProg && selProg.total > 0 && (
                 <div className="p-3 rounded-2xl bg-orange-50 border border-orange-200 space-y-1.5">
                   <div className="flex justify-between text-xs font-black text-orange-800">
-                    <span>📝 ทำแล้ว {selProg.answered}/{selProg.total} ข้อ</span>
-                    <span>เหลืออีก {Math.max(0, selProg.total - selProg.answered)} ข้อ</span>
+                    <span>📝 ทำแล้ว (ตอบถูก) {selProg.correct}/{selProg.total} ข้อ</span>
+                    <span>เหลืออีก {Math.max(0, selProg.total - selProg.correct)} ข้อ</span>
                   </div>
                   <div className="h-2 rounded-full bg-white overflow-hidden border border-orange-100">
-                    <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500" style={{ width: `${(selProg.answered / selProg.total) * 100}%` }} />
+                    <div className="h-full bg-gradient-to-r from-amber-400 to-orange-500" style={{ width: `${(selProg.correct / selProg.total) * 100}%` }} />
                   </div>
-                  {selProg.answered > 0 && <p className="text-[11px] font-bold text-orange-700">ตอบถูกแล้ว {selProg.correct} ข้อ</p>}
+                  {selProg.answered > selProg.correct && (
+                    <p className="text-[11px] font-bold text-orange-700">ลองตอบแล้วแต่ยังไม่ถูก {selProg.answered - selProg.correct} ข้อ — กลับไปแก้ให้ถูกนะ</p>
+                  )}
                 </div>
               )}
 
@@ -317,8 +320,8 @@ export default function SpecialQuestsPage() {
                 >
                   {myBestPercent[selected.id] !== undefined
                     ? '🔁 ทำอีกครั้งเพื่อเก็บรางวัลเพิ่ม'
-                    : selProg && selProg.answered > 0 && selProg.answered < selProg.total
-                    ? `▶️ ทำต่อ (เหลืออีก ${selProg.total - selProg.answered} ข้อ)`
+                    : selProg && selProg.answered > 0 && selProg.correct < selProg.total
+                    ? `▶️ ทำต่อ (เหลืออีก ${selProg.total - selProg.correct} ข้อที่ยังไม่ถูก)`
                     : '🚀 ลุยด่านนี้เลย!'}
                 </button>
               )}
