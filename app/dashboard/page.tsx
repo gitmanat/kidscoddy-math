@@ -1329,6 +1329,14 @@ export default function StudentDashboard() {
             </button>
 
             <button
+              onClick={() => router.push('/kitchen')}
+              className="px-3.5 py-2 bg-orange-100 hover:bg-orange-200 text-orange-700 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1 shadow-xs"
+            >
+              <span>🍰</span>
+              <span className="hidden sm:inline">ทำขนม</span>
+            </button>
+
+            <button
               onClick={() => router.push('/monster')}
               className="px-3.5 py-2 bg-orange-100 hover:bg-orange-200 text-orange-700 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1 shadow-xs"
             >
