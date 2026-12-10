@@ -1268,6 +1268,12 @@ export default function StudentDashboard() {
                   🎯 จัดการเควส
                 </button>
                 <button
+                  onClick={() => router.push('/admin/exam-prep')}
+                  className="px-3.5 py-2 bg-indigo-100 hover:bg-indigo-200 text-indigo-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
+                >
+                  🎓 ตั้งค่าเตรียมสอบ ม.1
+                </button>
+                <button
                   onClick={() => router.push('/admin/messages')}
                   className="px-3.5 py-2 bg-sky-100 hover:bg-sky-200 text-sky-700 text-xs font-extrabold rounded-xl transition cursor-pointer"
                 >
@@ -1319,6 +1325,16 @@ export default function StudentDashboard() {
               <span>🎯</span>
               <span className="hidden sm:inline">ภารกิจพิเศษ</span>
             </button>
+
+            {(isAdmin || student?.can_exam_prep) && (
+              <button
+                onClick={() => router.push('/exam-prep')}
+                className="px-3.5 py-2 bg-indigo-100 hover:bg-indigo-200 text-indigo-700 text-xs font-extrabold rounded-xl transition cursor-pointer flex items-center gap-1 shadow-xs"
+              >
+                <span>🎓</span>
+                <span className="hidden sm:inline">เตรียมสอบ ม.1</span>
+              </button>
+            )}
 
             <button
               onClick={() => router.push('/wheel')}
@@ -1588,6 +1604,36 @@ export default function StudentDashboard() {
             ลุยภารกิจเลย →
           </div>
         </div>
+
+        {/* เตรียมสอบเข้า ม.1 — เห็นเฉพาะ admin และคนที่ admin เปิดสิทธิ์ให้ */}
+        {(isAdmin || student?.can_exam_prep) && (
+          <div
+            onClick={() => router.push('/exam-prep')}
+            className="bg-gradient-to-r from-indigo-600 via-blue-600 to-sky-500 rounded-3xl p-6 text-white shadow-xl cursor-pointer hover:scale-[1.01] transition transform flex flex-col md:flex-row justify-between items-center gap-4 relative overflow-hidden"
+          >
+            <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-white/10 skew-x-12 pointer-events-none" />
+
+            <div className="flex items-center space-x-4 relative z-10">
+              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-3xl shadow-inner shrink-0">
+                🎓
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 bg-white text-indigo-700 text-[10px] font-black rounded-full">
+                    📚 เตรียมสอบ
+                  </span>
+                  <span className="text-xs text-blue-100 font-bold">รับ Coins & XP ทุกด่าน!</span>
+                </div>
+                <h3 className="text-lg md:text-xl font-black mt-1">เตรียมสอบเข้า ม.1</h3>
+                <p className="text-xs text-blue-100">ฝึกข้อสอบเก่าและแนวข้อสอบ ไต่แผนที่ไปทีละด่านกันเลย!</p>
+              </div>
+            </div>
+
+            <div className="px-6 py-3 bg-white text-indigo-600 font-black text-xs rounded-2xl shadow-md hover:bg-indigo-50 transition relative z-10 shrink-0">
+              เริ่มเตรียมสอบ →
+            </div>
+          </div>
+        )}
 
         {/* เล่นเกมส์ รับของรางวัล */}
         <div

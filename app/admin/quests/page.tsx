@@ -95,6 +95,7 @@ export default function AdminQuestsListPage() {
       const { data: questsData, error: questsErr } = await supabase
         .from('special_quests')
         .select('*')
+        .eq('track', 'special') // เฉพาะภารกิจพิเศษ (ด่านเตรียมสอบ ม.1 จัดการที่ /admin/exam-prep)
         .order('stage_order', { ascending: true, nullsFirst: false })
         .order('created_at', { ascending: true })
 

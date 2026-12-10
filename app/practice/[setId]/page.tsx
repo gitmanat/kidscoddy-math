@@ -23,8 +23,9 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   // 🗺️ ทำภารกิจพิเศษ (มาจากแผนที่ภารกิจ หรือชุดนี้ผูกกับภารกิจ) -> จบ/ออกแล้วกลับไปแผนที่ภารกิจ ไม่ใช่แดชบอร์ด
   const [isQuestSet, setIsQuestSet] = useState(false)
-  const backPath = searchParams.get('from') === 'quests' || isQuestSet ? '/quests' : '/dashboard'
-  const backNoun = backPath === '/quests' ? 'แผนที่ภารกิจ' : 'แดชบอร์ดหลัก'
+  const fromParam = searchParams.get('from')
+  const backPath = fromParam === 'exam-prep' ? '/exam-prep' : fromParam === 'quests' || isQuestSet ? '/quests' : '/dashboard'
+  const backNoun = backPath === '/exam-prep' ? 'แผนที่เตรียมสอบ ม.1' : backPath === '/quests' ? 'แผนที่ภารกิจ' : 'แดชบอร์ดหลัก'
 
   const [student, setStudent] = useState<any>(null)
   const [problemSet, setProblemSet] = useState<any>(null)
@@ -34,10 +35,11 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
 
   // 🧭 จำด่านภารกิจที่เด็กเข้าไปทำล่าสุด ให้แผนที่ภารกิจพาโลโก้กลับมาที่นี่
   useEffect(() => {
-    if (searchParams.get('from') !== 'quests' || !student?.id) return
+    const from = searchParams.get('from')
+    if ((from !== 'quests' && from !== 'exam-prep') || !student?.id) return
     try {
       localStorage.setItem(
-        `kidscoddy_last_quest_set_${student.id}`,
+        from === 'exam-prep' ? `kidscoddy_last_exam_set_${student.id}` : `kidscoddy_last_quest_set_${student.id}`,
         JSON.stringify({ setId, at: Date.now() })
       )
     } catch {}
@@ -770,7 +772,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
               onClick={() => router.push(backPath)}
               className="w-full py-3.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-extrabold rounded-2xl shadow-lg shadow-purple-200 transition cursor-pointer"
             >
-              {backPath === '/quests' ? '🗺️' : '🏠'} กลับสู่{backNoun}
+              {backPath !== '/dashboard' ? '🗺️' : '🏠'} กลับสู่{backNoun}
             </button>
           </div>
         </div>

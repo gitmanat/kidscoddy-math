@@ -56,6 +56,7 @@ export default function SpecialQuestsPage() {
         .from('special_quests')
         .select('*')
         .eq('is_active', true)
+        .eq('track', 'special') // ภารกิจพิเศษเท่านั้น (เตรียมสอบ ม.1 อยู่ที่ /exam-prep)
         .order('stage_order', { ascending: true, nullsFirst: false })
         .order('created_at', { ascending: true })
       const loadedQuests = questData || []
