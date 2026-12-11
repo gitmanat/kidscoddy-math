@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, use, Suspense } from 'react'
+import { useEffect, useRef, useState, use, Suspense } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import 'katex/dist/katex.min.css'
@@ -85,7 +85,7 @@ const AI_PROMPT = [
   '- correct_answer ของแบบตัวเลือก = เลขลำดับข้อที่ถูก คั่นด้วยจุลภาค เช่น "1,3" (ถูกข้อเดียวใส่ "2" / ถูกทั้งหมดใส่ "1,2,3,4")',
   '- ถ้าโจทย์ระบุว่าตอบถูกได้มากกว่า 1 ข้อ หรือให้เลือกทุกข้อที่ถูก ให้ใช้แบบตัวเลือกเสมอ นักเรียนต้องเลือกให้ครบจึงได้คะแนน',
   '- ถ้าโจทย์ไม่ได้ให้ตัวเลือกมา และตอบเป็นค่าเดียว ให้ใช้แบบพิมพ์คำตอบ โดย correct_answer ใส่เฉพาะคำตอบสุดท้ายแบบสั้น เช่น 5 หรือ 3/4 หรือ x=5',
-  '- ข้อที่มีรูปภาพ: เขียนโจทย์ให้อ่านรู้เรื่องโดยไม่ต้องเห็นรูป หรืออ้างอิงเช่น "(ดูรูปที่ 1)" และไม่ต้องใส่ image_url เพราะฉันจะอัปโหลดรูปเองภายหลัง',
+  '- ข้อที่มีรูปภาพ: เขียนโจทย์ให้อ่านรู้เรื่องโดยไม่ต้องเห็นรูป หรืออ้างอิงเช่น "(ดูรูปที่ 1)" และไม่ต้องใส่ image_url เพราะฉันจะเลือกรูปจากเครื่องตอนนำเข้า (ฉันจะตั้งชื่อไฟล์รูปเป็นเลขลำดับข้อ เช่น 3.png)',
   '- สมการใช้ LaTeX คร่อมด้วย $...$ เช่น $\\\\frac{1}{2}$ และใน JSON ต้องเขียน backslash สองตัวเสมอ (\\\\frac, \\\\times, \\\\sqrt) การขึ้นบรรทัดใหม่ใช้ \\n',
   '- solution_text = วิธีทำ/เฉลยแบบกระชับ (ไม่บังคับ แต่ช่วยใส่ให้ถ้าทำได้) ใช้ \\n แยกบรรทัด',
   '- ถ้าข้อสอบไม่มีเฉลยให้: คิดเฉลยเอง และใส่ solution_text ขึ้นต้นด้วย "⚠️ ตรวจเฉลยอีกครั้ง:" เพื่อให้ฉันตรวจ',
@@ -112,6 +112,41 @@ const stripChoiceLabel = (c: string) =>
 
 // อักขระแท็บ/backspace/formfeed/CR ที่โผล่มาเพราะเขียน \times \frac \beta \right ใน JSON แบบ backslash เดียว
 const CONTROL_CHARS = /[\u0008\u0009\u000C\u000D]/
+
+// ---------------------------------------------------------------------
+// 🖼️ รูปประกอบโจทย์จากเครื่อง (ตอนนำเข้า JSON)
+// ---------------------------------------------------------------------
+const IMAGE_BUCKET = 'exercise-images'
+const MAX_IMAGE_MB = 8
+// image_url ที่เป็นลิงก์เต็ม (เก็บตามเดิม) ต่างจากชื่อไฟล์ เช่น "q3.png" (ต้องเลือกไฟล์จากเครื่องมาแนบ)
+const isRemoteImage = (u: string | null | undefined) => !!u && /^(https?:)?\/\/|^data:/i.test(u)
+const baseName = (p: string) => (p.split(/[\\/]/).pop() || '').toLowerCase()
+const stripExt = (n: string) => n.replace(/\.[^.]+$/, '')
+const firstNumber = (n: string) => {
+  const m = stripExt(n).match(/\d+/)
+  return m ? Number(m[0]) : null
+}
+const validateImageFile = (f: File) =>
+  !f.type.startsWith('image/') ? `${f.name}: ไม่ใช่ไฟล์รูปภาพ` : f.size > MAX_IMAGE_MB * 1024 * 1024 ? `${f.name}: ไฟล์ใหญ่เกิน ${MAX_IMAGE_MB} MB` : ''
+
+// จับคู่ไฟล์รูปกับข้อ: ① ชื่อไฟล์ตรงกับ image_url ใน JSON ② เลขในชื่อไฟล์ = ลำดับข้อในไฟล์ JSON (ข้อแรก = 1)
+function matchImagesToRows(files: File[], rows: ImportRow[]) {
+  const assigned: Record<number, File> = {}
+  const unmatched: string[] = []
+  files.forEach((f) => {
+    const fn = f.name.toLowerCase()
+    let idx = rows.findIndex(
+      (r) => r.image_url && !isRemoteImage(r.image_url) && (baseName(r.image_url) === fn || stripExt(baseName(r.image_url)) === stripExt(fn))
+    )
+    if (idx < 0) {
+      const n = firstNumber(f.name)
+      if (n !== null && n >= 1 && n <= rows.length) idx = n - 1
+    }
+    if (idx >= 0 && !assigned[idx]) assigned[idx] = f
+    else unmatched.push(f.name)
+  })
+  return { assigned, unmatched }
+}
 
 function parseProblemsJson(input: string, startOrder: number) {
   const result = { rows: [] as ImportRow[], errors: [] as string[], warnings: [] as string[], fatal: '' }
@@ -381,6 +416,13 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
   const [importing, setImporting] = useState(false)
   const [showAiPrompt, setShowAiPrompt] = useState(false)
   const [promptCopied, setPromptCopied] = useState(false)
+  // 🖼️ รูปประกอบโจทย์ที่เลือกจากเครื่อง (key = ลำดับข้อในไฟล์ JSON เริ่มที่ 0) — อัปโหลดจริงตอนกดนำเข้า
+  const [localImages, setLocalImages] = useState<Record<number, { file: File; url: string }>>({})
+  const [showAllPreview, setShowAllPreview] = useState(false)
+  const [imagePool, setImagePool] = useState<File[]>([]) // รูปที่เลือกไว้ก่อนโหลด JSON — จะจับคู่ให้เองเมื่อมีข้อสอบ
+  const localImagesRef = useRef(localImages)
+  localImagesRef.current = localImages
+  useEffect(() => () => Object.values(localImagesRef.current).forEach((x) => URL.revokeObjectURL(x.url)), [])
 
   // 📅 State สำหรับ "วันของการบ้าน" ของชุดนี้
   const [setDate, setSetDate] = useState('')
@@ -545,8 +587,91 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
     }
   }
 
+  // ---------- 🖼️ รูปประกอบโจทย์จากเครื่อง ----------
+  const attachImages = (assigned: Record<number, File>) => {
+    const next = { ...localImagesRef.current }
+    Object.entries(assigned).forEach(([k, f]) => {
+      const i = Number(k)
+      if (next[i]) URL.revokeObjectURL(next[i].url)
+      next[i] = { file: f, url: URL.createObjectURL(f) }
+    })
+    setLocalImages(next)
+  }
+  const removeLocalImage = (i: number) => {
+    const next = { ...localImagesRef.current }
+    if (next[i]) URL.revokeObjectURL(next[i].url)
+    delete next[i]
+    setLocalImages(next)
+  }
+  const clearAttached = () => {
+    Object.values(localImagesRef.current).forEach((x) => URL.revokeObjectURL(x.url))
+    setLocalImages({})
+  }
+  const clearLocalImages = () => {
+    clearAttached()
+    setImagePool([])
+  }
+  // เลือกรูปให้ข้อใดข้อหนึ่ง
+  const handleRowImage = (e: React.ChangeEvent<HTMLInputElement>, idx: number) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    const err = validateImageFile(f)
+    if (err) {
+      setImportMsg('⚠️ ' + err)
+      return
+    }
+    attachImages({ [idx]: f })
+    setImportMsg('')
+  }
+  // เลือกหลายไฟล์พร้อมกัน แล้วจับคู่ให้อัตโนมัติ
+  const handleBulkImages = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || [])
+    e.target.value = ''
+    if (files.length === 0) return
+    const rows = parseProblemsJson(jsonInput, getImportStartOrder()).rows
+    const bad = files.map(validateImageFile).filter(Boolean)
+    const ok = files.filter((f) => !validateImageFile(f))
+    if (rows.length === 0) {
+      // ยังไม่มี JSON: เก็บรูปรอไว้ก่อน จะจับคู่ให้อัตโนมัติเมื่อโหลด/วาง JSON แล้ว
+      setImagePool((p) => [...p, ...ok])
+      setImportMsg(`🖼️ เก็บรูปไว้ ${ok.length} ไฟล์ — โหลดหรือวาง JSON แล้วระบบจะจับคู่ให้อัตโนมัติ${bad.length ? ` • ข้าม: ${bad.join(' ; ')}` : ''}`)
+      return
+    }
+    const { assigned, unmatched } = matchImagesToRows(ok, rows)
+    attachImages(assigned)
+    const parts = [`🖼️ จับคู่รูปได้ ${Object.keys(assigned).length} รูป`]
+    if (unmatched.length) parts.push(`จับคู่ไม่ได้ ${unmatched.length} ไฟล์ (${unmatched.slice(0, 5).join(', ')}${unmatched.length > 5 ? '…' : ''}) — กด "เลือกรูป" ที่ข้อนั้นเพื่อแนบเอง`)
+    if (bad.length) parts.push(`ข้าม: ${bad.join(' ; ')}`)
+    setImportMsg(parts.join(' • '))
+  }
+  // อัปโหลดรูปขึ้น Storage (ชื่อไฟล์สุ่มเหมือนตอนเพิ่มโจทย์ทีละข้อ)
+  const uploadLocalImage = async (file: File): Promise<{ url: string; path: string }> => {
+    const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png'
+    const path = `${Math.random().toString(36).substring(2)}_${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from(IMAGE_BUCKET).upload(path, file)
+    if (error) throw error
+    const { data } = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(path)
+    return { url: data.publicUrl, path }
+  }
+
   // ลำดับข้อเริ่มต้นของการนำเข้า = ต่อท้ายข้อสุดท้ายที่มีอยู่
   const getImportStartOrder = () => Math.max(0, ...problems.map((p) => Number(p.order_num) || 0)) + 1
+
+  // มีรูปที่เลือกรอไว้ + มีข้อสอบจาก JSON แล้ว → จับคู่ให้อัตโนมัติ
+  useEffect(() => {
+    if (!isImportOpen || imagePool.length === 0 || !jsonInput.trim()) return
+    const rows = parseProblemsJson(jsonInput, getImportStartOrder()).rows
+    if (rows.length === 0) return
+    const { assigned, unmatched } = matchImagesToRows(imagePool, rows)
+    attachImages(assigned)
+    setImagePool([])
+    setImportMsg(
+      `🖼️ จับคู่รูปที่เลือกไว้ได้ ${Object.keys(assigned).length} รูป` +
+        (unmatched.length ? ` • จับคู่ไม่ได้ ${unmatched.length} ไฟล์ (${unmatched.slice(0, 5).join(', ')}${unmatched.length > 5 ? '…' : ''}) — กด "เลือกรูป" ที่ข้อนั้นเพื่อแนบเอง` : '')
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jsonInput, isImportOpen, imagePool])
 
   // อ่านไฟล์ .json ที่อัปโหลด
   const handleJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -555,7 +680,8 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
     const reader = new FileReader()
     reader.onload = (event) => {
       setJsonInput((event.target?.result as string) || '')
-      setImportMsg('📁 โหลดไฟล์สำเร็จ! ตรวจสอบตัวอย่างด้านล่างแล้วกดนำเข้าได้เลย')
+      clearAttached() // ลำดับข้อเปลี่ยน รูปที่จับคู่ไว้เดิมจึงต้องล้าง (รูปที่เลือกรอไว้ยังอยู่)
+      setImportMsg('📁 โหลดไฟล์สำเร็จ! ตรวจสอบตัวอย่างด้านล่าง เลือกรูปประกอบ (ถ้ามี) แล้วกดนำเข้าได้เลย')
     }
     reader.readAsText(file)
     e.target.value = '' // เลือกไฟล์เดิมซ้ำได้
@@ -601,13 +727,46 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
       return
     }
 
+    // JSON ระบุเป็นชื่อไฟล์รูป แต่ยังไม่ได้เลือกไฟล์จากเครื่อง → รูปจะไม่แสดง ถามก่อน
+    const missingFiles = parsed.rows.filter((r, i) => !localImages[i] && r.image_url && !isRemoteImage(r.image_url))
+    if (
+      missingFiles.length > 0 &&
+      !confirm(
+        `มี ${missingFiles.length} ข้อที่ JSON ระบุชื่อไฟล์รูป (เช่น ${missingFiles[0].image_url}) แต่ยังไม่ได้เลือกไฟล์รูปจากเครื่อง\nต้องการนำเข้าโดยไม่มีรูปในข้อเหล่านั้นหรือไม่?`
+      )
+    ) {
+      return
+    }
+
     setImporting(true)
+    const uploadedPaths: string[] = []
     try {
-      const payload = parsed.rows.map((r) => ({
+      // 🖼️ อัปโหลดรูปที่เลือกจากเครื่อง (ทีละ 3 ไฟล์) ก่อนบันทึกข้อสอบ
+      const finalUrls: (string | null)[] = parsed.rows.map((r) => (isRemoteImage(r.image_url) ? r.image_url : null))
+      const jobs = Object.entries(localImages)
+        .map(([k, v]) => ({ i: Number(k), file: v.file }))
+        .filter((j) => j.i < parsed.rows.length)
+      if (jobs.length > 0) {
+        const queue = [...jobs]
+        let done = 0
+        const worker = async () => {
+          while (queue.length > 0) {
+            const j = queue.shift()!
+            const up = await uploadLocalImage(j.file)
+            uploadedPaths.push(up.path)
+            finalUrls[j.i] = up.url
+            done++
+            setImportMsg(`⏫ กำลังอัปโหลดรูป ${done}/${jobs.length}...`)
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, worker))
+      }
+
+      const payload = parsed.rows.map((r, idx) => ({
         set_id: setId,
         order_num: r.order_num,
         question_text: r.question_text,
-        image_url: r.image_url,
+        image_url: finalUrls[idx],
         answer_type: r.answer_type,
         ...(r.answer_type === 'multi_choice' ? { choices: r.choices } : {}),
         correct_answer: r.correct_answer,
@@ -617,9 +776,18 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
       if (error) throw error
 
       setJsonInput('')
-      setImportMsg(`🎉 นำเข้าข้อสอบสำเร็จ ${payload.length} ข้อ!`)
+      clearLocalImages()
+      setImportMsg(`🎉 นำเข้าข้อสอบสำเร็จ ${payload.length} ข้อ${jobs.length ? ` (แนบรูป ${jobs.length} รูป)` : ''}!`)
       fetchSetAndProblems()
     } catch (err: any) {
+      // ถ้าล้มเหลวกลางทาง ลบรูปที่เพิ่งอัปโหลดทิ้ง ไม่ให้ค้างใน Storage
+      if (uploadedPaths.length > 0) {
+        try {
+          await supabase.storage.from(IMAGE_BUCKET).remove(uploadedPaths)
+        } catch {
+          /* ไม่เป็นไร */
+        }
+      }
       setImportMsg(`❌ นำเข้าไม่สำเร็จ: ${err.message}`)
     } finally {
       setImporting(false)
@@ -886,7 +1054,7 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
           </div>
         </div>
 
-        {/* 📥 แผงนำเข้าข้อสอบจาก JSON (ไม่ต้องแนบรูปภาพ เพิ่มทีละหลายข้อได้ในครั้งเดียว) */}
+        {/* 📥 แผงนำเข้าข้อสอบจาก JSON (เพิ่มทีละหลายข้อได้ในครั้งเดียว และเลือกรูปประกอบโจทย์จากเครื่องได้) */}
         {isImportOpen && (
           <div className="bg-white/95 backdrop-blur-sm p-6 md:p-8 rounded-3xl shadow-xl border border-emerald-200 mb-8 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -944,6 +1112,11 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                   <code className="font-mono">order_num</code> (ถ้าไม่ใส่ จะเรียงต่อท้ายข้อเดิมให้อัตโนมัติ)
                 </p>
                 <p>
+                  <b>รูปประกอบโจทย์:</b> ไม่ต้องใส่ <code className="font-mono">image_url</code> ก็ได้ — หลังโหลด JSON แล้วกด "เลือกรูปจากเครื่อง" ได้ทั้งแบบหลายไฟล์พร้อมกัน
+                  (ตั้งชื่อไฟล์เป็นเลขลำดับข้อในไฟล์ เช่น <code className="font-mono">1.png</code>, <code className="font-mono">3.jpg</code> หรือให้ตรงกับ{' '}
+                  <code className="font-mono">{'"image_url": "q3.png"'}</code> ใน JSON) หรือเลือกรูปทีละข้อในตัวอย่าง ถ้า <code className="font-mono">image_url</code> เป็นลิงก์ http(s) ระบบใช้ลิงก์นั้นตามเดิม
+                </p>
+                <p>
                   ข้อแบบ <b>ตัวเลือกเลือกได้หลายข้อ</b>: ใส่{' '}
                   <code className="font-mono text-emerald-700">{'"answer_type": "multi_choice"'}</code>,{' '}
                   <code className="font-mono text-emerald-700">{'"choices": ["...", "..."]'}</code> และ{' '}
@@ -959,6 +1132,7 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                   type="button"
                   onClick={() => {
                     setJsonInput(SAMPLE_JSON)
+                    clearLocalImages()
                     setImportMsg('')
                   }}
                   className="px-3 py-1.5 bg-white hover:bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold rounded-lg cursor-pointer"
@@ -1004,6 +1178,35 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
               )}
             </div>
 
+            {/* 🖼️ เลือกรูปประกอบโจทย์จากเครื่อง */}
+            {(
+              <div className="space-y-2 p-4 bg-sky-50/70 border border-sky-200 rounded-2xl">
+                <label className="block text-xs font-extrabold text-sky-900">3. (ไม่บังคับ) 🖼️ เลือกรูปประกอบโจทย์จากเครื่อง (Choose File):</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handleBulkImages}
+                  className="w-full text-xs text-gray-500 file:mr-4 file:py-2.5 file:px-5 file:rounded-xl file:border-0 file:text-xs file:font-extrabold file:bg-sky-600 file:text-white hover:file:bg-sky-700 file:cursor-pointer"
+                />
+                <p className="text-[11px] text-sky-800 leading-relaxed font-semibold">
+                  เลือกได้หลายไฟล์พร้อมกัน ระบบจับคู่ให้อัตโนมัติ — ① ชื่อไฟล์ตรงกับ image_url ใน JSON (เช่น q3.png) หรือ ② เลขในชื่อไฟล์ = ลำดับข้อในไฟล์ JSON
+                  (1.png → ข้อแรกในไฟล์, ข้อ3.jpg → ข้อที่ 3 ในไฟล์) หรือกด "เลือกรูป" ที่แต่ละข้อในตัวอย่างด้านล่างทีละข้อ รูปจะอัปโหลดตอนกด "นำเข้า" (ไม่เกิน {MAX_IMAGE_MB} MB ต่อรูป)
+                </p>
+                {imagePool.length > 0 && importPreview.rows.length === 0 && (
+                  <p className="text-[11px] font-extrabold text-sky-900">⏳ เลือกรูปไว้แล้ว {imagePool.length} ไฟล์ — รอโหลด/วาง JSON เพื่อจับคู่อัตโนมัติ</p>
+                )}
+                {(Object.keys(localImages).length > 0 || imagePool.length > 0) && (
+                  <div className="flex items-center gap-3 text-[11px] font-extrabold text-sky-900">
+                    <span>แนบรูปแล้ว {Object.keys(localImages).length} รูป{imagePool.length > 0 ? ` • รอจับคู่ ${imagePool.length} ไฟล์` : ''}</span>
+                    <button type="button" onClick={clearLocalImages} className="px-2.5 py-1 rounded-lg bg-white border border-sky-200 hover:bg-sky-100 cursor-pointer">
+                      ล้างรูปทั้งหมด
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* ผลตรวจสอบ + ตัวอย่าง */}
             {importPreview.fatal && jsonInput.trim() && (
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-xs font-bold">
@@ -1032,17 +1235,24 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                 <p className="text-xs font-extrabold text-indigo-800">
                   👁️ ตัวอย่างข้อสอบที่จะนำเข้า ({importPreview.rows.length} ข้อ)
                 </p>
-                <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-                  {importPreview.rows.slice(0, 5).map((r, i) => (
+                <div className={`space-y-3 overflow-y-auto pr-1 ${showAllPreview ? 'max-h-[32rem]' : 'max-h-80'}`}>
+                  {(showAllPreview ? importPreview.rows : importPreview.rows.slice(0, 5)).map((r, i) => (
                     <div key={i} className="bg-white p-3 rounded-xl border border-indigo-100 text-sm space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="px-2.5 py-0.5 bg-purple-100 text-purple-700 text-xs font-bold rounded-full">
                           ข้อที่ {r.order_num}
                         </span>
+                        {r.order_num !== i + 1 && <span className="text-[10px] text-gray-400 font-bold">(ลำดับ {i + 1} ในไฟล์)</span>}
                         <span className="text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
                           {r.answer_type === 'multi_choice' ? `☑️ เฉลย: ${formatMultiAnswer(r.correct_answer)}` : `คำตอบ: ${r.correct_answer}`}
                         </span>
-                        {r.image_url && <span className="text-[10px] text-sky-600 font-bold">🖼️ มีรูป</span>}
+                        {localImages[i] ? (
+                          <span className="text-[10px] text-sky-600 font-bold">🖼️ แนบรูปจากเครื่อง</span>
+                        ) : r.image_url && isRemoteImage(r.image_url) ? (
+                          <span className="text-[10px] text-sky-600 font-bold">🖼️ ใช้ลิงก์รูปจาก JSON</span>
+                        ) : r.image_url ? (
+                          <span className="text-[10px] text-amber-600 font-bold">⚠️ รอเลือกไฟล์: {r.image_url}</span>
+                        ) : null}
                       </div>
                       <div className="text-gray-800 font-semibold">
                         <RenderMathText text={r.question_text} />
@@ -1053,11 +1263,28 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                           <RenderMathText text={r.solution_text} />
                         </div>
                       )}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {localImages[i] && (
+                          <>
+                            <img src={localImages[i].url} alt="รูปประกอบ" className="w-14 h-14 object-contain rounded-lg border border-sky-200 bg-white" />
+                            <span className="text-[11px] text-gray-500 font-bold max-w-[180px] truncate">{localImages[i].file.name}</span>
+                            <button type="button" onClick={() => removeLocalImage(i)} className="text-[11px] font-extrabold text-rose-500 hover:text-rose-700 cursor-pointer">
+                              ✕ เอาออก
+                            </button>
+                          </>
+                        )}
+                        <label className="px-2.5 py-1 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-800 text-[11px] font-extrabold cursor-pointer">
+                          🖼️ {localImages[i] ? 'เปลี่ยนรูป' : 'เลือกรูป'}
+                          <input type="file" accept="image/*" className="hidden" onChange={(e) => handleRowImage(e, i)} />
+                        </label>
+                      </div>
                     </div>
                   ))}
                 </div>
                 {importPreview.rows.length > 5 && (
-                  <p className="text-[11px] text-gray-400 font-bold">…และอีก {importPreview.rows.length - 5} ข้อ (แสดงตัวอย่าง 5 ข้อแรก)</p>
+                  <button type="button" onClick={() => setShowAllPreview(!showAllPreview)} className="text-[11px] text-indigo-600 hover:text-indigo-800 font-extrabold cursor-pointer">
+                    {showAllPreview ? '▲ ย่อให้เหลือ 5 ข้อแรก' : `▼ แสดงทั้งหมด (อีก ${importPreview.rows.length - 5} ข้อ) เพื่อเลือกรูปรายข้อ`}
+                  </button>
                 )}
               </div>
             )}
@@ -1073,6 +1300,7 @@ function AdminProblemContent({ params }: { params: Promise<{ setId: string }> })
                 type="button"
                 onClick={() => {
                   setJsonInput('')
+                  clearLocalImages()
                   setImportMsg('')
                 }}
                 className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-600 font-semibold rounded-xl transition cursor-pointer text-xs"
