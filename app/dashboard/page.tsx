@@ -16,6 +16,8 @@ import { useGameInvites } from '@/lib/kidchat'
 import AnnouncementPopup from '@/components/AnnouncementPopup'
 import HomeworkMap from '@/components/HomeworkMap'
 import { ChildSetCard, ChildSummary, computeChildProgress } from '@/components/ChildProgress'
+import { RenegadePathPanel, RenegadeStoryModal } from '@/components/RenegadePath'
+import { RI_STAGES, RI_START_XP, RI_STEP_LABEL, getRiProgress, getRiTitle } from '@/lib/renegadePath'
 
 // =====================================================================
 // 🏯 ฉายาตามเลเวล 1-100 แนวนิยายกำลังภายในจีน (ฝึกบำเพ็ญสู่เซียน)
@@ -57,8 +59,20 @@ const getLevelTitle = (level: number) => {
 
 // ฉายาที่แสดง: ใช้ที่เด็กสวมอยู่ใน avatar_config เท่านั้น ถ้าถอดออกแล้วให้ใช้ฉายาตามเลเวล
 // (คอลัมน์ equipped_title รุ่นเก่าใช้เฉพาะคนที่ยังไม่เคยมี avatar_config)
+// ถึงจุดสูงสุดของสายเดิม (XP ≥ 4,950 = Lv.100) แล้ว เปลี่ยนเป็นขั้นบำเพ็ญสาย "ฝืนลิขิตฟ้า ข้าขอเป็นเซียน" (lib/renegadePath.ts)
+const getTitleFor = (u: any, level: number) => {
+  const xp = Number(u?.xp)
+  return Number.isFinite(xp) && xp >= RI_START_XP ? getRiTitle(xp) : getLevelTitle(level)
+}
+// 🌌 สีออร่าบนกระดานผู้นำของผู้ฝืนลิขิตฟ้า แยกตาม "ก้าว" ที่ไปถึง (ยิ่งสูง ยิ่งเปล่งประกาย)
+const RI_STEP_THEME: Record<string, { glow: string; chip: string; text: string }> = {
+  first: { glow: 'rgba(52,211,153,0.55)', chip: 'from-emerald-400 to-teal-500', text: 'text-emerald-200' },
+  second: { glow: 'rgba(56,189,248,0.6)', chip: 'from-sky-400 to-blue-500', text: 'text-sky-200' },
+  third: { glow: 'rgba(217,70,239,0.6)', chip: 'from-fuchsia-400 to-purple-500', text: 'text-fuchsia-200' },
+  peak: { glow: 'rgba(251,191,36,0.75)', chip: 'from-amber-300 to-orange-500', text: 'text-amber-200' },
+}
 const resolveDisplayTitle = (u: any, cfg: any, level: number) =>
-  cfg?.equip?.title?.name || (!u?.avatar_config ? u?.equipped_title : '') || getLevelTitle(level)
+  cfg?.equip?.title?.name || (!u?.avatar_config ? u?.equipped_title : '') || getTitleFor(u, level)
 
 // =====================================================================
 // 🟢 สถานะออนไลน์ / ใช้งานล่าสุด
@@ -515,6 +529,8 @@ export default function StudentDashboard() {
   const [setXpInput, setSetXpInput] = useState('')
   const [showHistory, setShowHistory] = useState(false)
   const [showLevels, setShowLevels] = useState(false)
+  const [levelsTab, setLevelsTab] = useState<'classic' | 'ri' | null>(null) // null = เลือกให้อัตโนมัติ (ถึง Lv.100 แล้วเปิดสายฝืนลิขิตฟ้า)
+  const [riStory, setRiStory] = useState<{ kind: 'intro' | 'realm'; realmIndex: number } | null>(null)
   const [xpBreakdown, setXpBreakdown] = useState<Record<string, any>>({})
   const { users: classroomUsers } = useClassroomPresence(student)
   const { unread: chatUnread } = useChatBadge(student)
@@ -558,6 +574,32 @@ export default function StudentDashboard() {
     const timer = setTimeout(() => currentLevelRowRef.current?.scrollIntoView({ block: 'center' }), 60)
     return () => clearTimeout(timer)
   }, [showLevels])
+
+  // เปิดหน้าต่างเส้นทางใหม่ทุกครั้ง ให้เลือกแท็บตามสถานะของเด็กอัตโนมัติ
+  useEffect(() => {
+    if (showLevels) setLevelsTab(null)
+  }, [showLevels])
+
+  // 🎉 เล่าเรื่องตอนปลดล็อกสาย "ฝืนลิขิตฟ้า" ครั้งแรก และตอนทะลวงสู่ภพใหม่ (จำขั้นที่เห็นล่าสุดไว้ในเครื่องของเด็ก)
+  useEffect(() => {
+    const uid = student?.id
+    if (!uid) return
+    const ri = getRiProgress(student?.xp || 0)
+    if (!ri) return
+    try {
+      const key = `kidscoddy_ri_seen_${uid}`
+      const raw = localStorage.getItem(key)
+      if (raw === null) {
+        setRiStory({ kind: 'intro', realmIndex: ri.stage.realmIndex })
+      } else {
+        const prev = RI_STAGES[Number(raw)]
+        if (prev && ri.stage.realmIndex > prev.realmIndex) setRiStory({ kind: 'realm', realmIndex: ri.stage.realmIndex })
+      }
+      localStorage.setItem(key, String(ri.stage.index))
+    } catch {
+      /* ไม่เป็นไร */
+    }
+  }, [student?.id, student?.xp])
   const [historyList, setHistoryList] = useState<any[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [savingStreakSettings, setSavingStreakSettings] = useState(false)
@@ -1145,8 +1187,10 @@ export default function StudentDashboard() {
 
   const currentXP = student?.xp || 0
   const currentLevel = student?.level || 1
-  const xpInThisLevel = currentXP % 50
-  const xpPercentage = (xpInThisLevel / 50) * 100
+  const ri = getRiProgress(currentXP) // ไม่ null = อยู่สาย "ฝืนลิขิตฟ้า" แล้ว
+  const riUsers = leaderboard.filter((u) => getRiProgress(u.xp)) // เรียงตาม XP มาแล้ว (คนแรก = สูงสุด)
+  const xpInThisLevel = ri ? ri.xpInto : currentXP % 50
+  const xpPercentage = ri ? ri.pct : (xpInThisLevel / 50) * 100
 
   // การ์ดชุดโจทย์ (ใช้ทั้งในมุมมองรายการ และในแผ่นรายละเอียดด่านของแผนที่)
   const renderSetCard = (set: any) => {
@@ -1550,8 +1594,8 @@ export default function StudentDashboard() {
 
           <div className="mt-6 pt-4 border-t border-white/20 relative z-10">
             <div className="flex justify-between items-center text-xs font-bold mb-1.5">
-              <span>หลอดเลเวล {currentLevel} (XP สะสมในเลเวลนี้)</span>
-              <span>{xpInThisLevel} / 50 XP</span>
+              <span>{ri ? `หลอดลมปราณ ${ri.stage.realm.th} ${ri.stage.label} (XP สะสมในขั้นนี้)` : `หลอดเลเวล ${currentLevel} (XP สะสมในเลเวลนี้)`}</span>
+              <span>{ri ? (ri.maxed ? 'สูงสุดแล้ว 🏆' : `${ri.xpInto} / ${ri.stage.cost} XP`) : `${xpInThisLevel} / 50 XP`}</span>
             </div>
             <div className="w-full h-3 bg-black/20 rounded-full overflow-hidden p-0.5 backdrop-blur-xs">
               <div
@@ -1564,7 +1608,7 @@ export default function StudentDashboard() {
               onClick={() => setShowLevels(true)}
               className="mt-2 text-[11px] font-extrabold text-amber-200 hover:text-white underline-offset-2 hover:underline cursor-pointer"
             >
-              🗺️ ดูเส้นทางเลเวล: แต่ละเลเวลได้ฉายาอะไร ต้องสะสม XP เท่าไหร่
+              {ri ? '🌌 ดูเส้นทางฝืนลิขิตฟ้า: ทุกขั้นบำเพ็ญ ต้องสะสม XP เท่าไหร่' : '🗺️ ดูเส้นทางเลเวล: แต่ละเลเวลได้ฉายาอะไร ต้องสะสม XP เท่าไหร่'}
             </button>
           </div>
         </div>
@@ -2021,14 +2065,44 @@ export default function StudentDashboard() {
             </div>
           </div>
 
+          {riUsers.length > 0 && (
+            <div className="mb-4 rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 border border-indigo-400/30 px-4 py-3 text-white space-y-2 shadow-md">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-black text-amber-200">
+                  🌌 ทำเนียบผู้ฝืนลิขิตฟ้า <span className="text-[11px] font-bold text-indigo-200">仙逆 • {riUsers.length} คน</span>
+                </p>
+                <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-indigo-100">ถึง Lv.100 แล้วก้าวสู่เส้นทางฝืนลิขิตฟ้า</span>
+              </div>
+              <p className="text-[11px] font-semibold text-indigo-100 leading-relaxed">
+                ผู้นำสูงสุดตอนนี้คือ <b className="text-amber-200">{riUsers[0].display_name}</b> — {getRiTitle(riUsers[0].xp)} อยากได้ฉายาเรืองแสงแบบนี้บ้างไหม? ทำการบ้านสะสม XP ได้เลย!
+              </p>
+              {ri ? (
+                <p className="text-[11px] font-black text-amber-200">
+                  {ri.maxed ? '🏆 คุณถึงยอดสูงสุดของเส้นทางแล้ว!' : `⚔️ คุณอยู่ ${ri.stage.title} • อีก ${ri.xpToNext} XP จะเลื่อนเป็น ${ri.next?.title}`}
+                </p>
+              ) : (
+                student?.role === 'student' && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-black text-amber-200">🔒 อีก {Math.max(0, RI_START_XP - currentXP).toLocaleString()} XP คุณจะปลดล็อกเส้นทางฝืนลิขิตฟ้า (Lv.100)</p>
+                    <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                      <div className="h-full rounded-full bg-gradient-to-r from-amber-300 to-orange-500" style={{ width: `${Math.min(100, (currentXP / RI_START_XP) * 100)}%` }} />
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+          )}
+
           {leaderboard.length === 0 ? (
             <p className="text-center text-sm text-gray-400 py-6">ยังไม่มีข้อมูลสถิติเพื่อนในระบบ</p>
           ) : (
             <div className="space-y-3">
               {leaderboard.map((item, index) => {
                 const isMe = item.id === student?.id
+                const rip = getRiProgress(item.xp) // ผู้ฝืนลิขิตฟ้า = ได้การ์ดเรืองแสงพิเศษ
+                const riTheme = rip ? RI_STEP_THEME[rip.stage.realm.step] : null
 
-                let rankBadge = 'bg-gray-100 text-gray-600'
+                let rankBadge = rip ? 'bg-white/15 text-indigo-100 font-black' : 'bg-gray-100 text-gray-600'
                 if (index === 0) rankBadge = 'bg-amber-400 text-white shadow-md font-black'
                 else if (index === 1) rankBadge = 'bg-slate-300 text-white font-black'
                 else if (index === 2) rankBadge = 'bg-amber-700 text-white font-black'
@@ -2061,9 +2135,14 @@ export default function StudentDashboard() {
                 return (
                   <div
                     key={item.id || index}
-                    className={`flex items-center justify-between p-4 rounded-2xl border transition ${
-                      isMe ? 'bg-indigo-50/90 border-indigo-300 ring-2 ring-indigo-200 shadow-sm' : 'bg-gray-50/50 border-gray-100'
+                    className={`relative flex items-center justify-between p-4 rounded-2xl border transition ${
+                      rip
+                        ? `bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 border-white/10 ${isMe ? 'ring-2 ring-amber-300' : ''}`
+                        : isMe
+                          ? 'bg-indigo-50/90 border-indigo-300 ring-2 ring-indigo-200 shadow-sm'
+                          : 'bg-gray-50/50 border-gray-100'
                     }`}
+                    style={rip && riTheme ? { boxShadow: `0 0 0 1px ${riTheme.glow}, 0 8px 26px -6px ${riTheme.glow}` } : undefined}
                   >
                     <div className="flex items-center gap-4">
                       <div className={`w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankBadge}`}>
@@ -2071,6 +2150,16 @@ export default function StudentDashboard() {
                       </div>
 
                       {/* แสดงตัวละครเต็มตัว + เอาเมาส์ชี้เพื่อขยายดูการแต่งตัว */}
+                      <div className="relative shrink-0">
+                      {rip && riTheme && (
+                        <>
+                          <span className={`pointer-events-none absolute -inset-1.5 rounded-2xl bg-gradient-to-br ${riTheme.chip} opacity-60 blur-md animate-pulse`} />
+                          <span className="absolute -top-2 -left-2 z-30 text-lg drop-shadow" title={`${rip.stage.realm.th} (${rip.stage.realm.cn})`}>
+                            {rip.stage.realm.emoji}
+                          </span>
+                        </>
+                      )}
+                      <div className="relative">
                       <HoverZoomAvatar
                         name={item.display_name}
                         subtitle={friendTitle}
@@ -2099,22 +2188,39 @@ export default function StudentDashboard() {
                           sizeClass="w-16 h-20 sm:w-20 sm:h-24"
                           animate={index < 3}
                           badge={
-                            <span className="absolute bottom-0.5 right-0.5 px-1.5 py-0.2 rounded-md bg-indigo-600/90 text-white text-[9px] font-black z-20">
+                            <span className={`absolute bottom-0.5 right-0.5 px-1.5 py-0.2 rounded-md text-white text-[9px] font-black z-20 ${rip ? 'bg-gradient-to-r from-amber-500 to-orange-500' : 'bg-indigo-600/90'}`}>
                               Lv.{item.level || 1}
                             </span>
                           }
                         />
                       </HoverZoomAvatar>
+                      </div>
+                      </div>
 
                       <div>
-                        <h4 className="font-extrabold text-gray-800 text-sm flex items-center gap-2">
+                        <h4 className={`font-extrabold text-sm flex flex-wrap items-center gap-2 ${rip ? 'text-white' : 'text-gray-800'}`}>
                           {item.display_name}
                           {isMe && <span className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded-full">คุณ</span>}
+                          {rip && riTheme && (
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r ${riTheme.chip} text-white text-[10px] font-black shadow`}>
+                              🌌 ฝืนลิขิตฟ้า <span className="font-extrabold opacity-90">仙逆</span>
+                            </span>
+                          )}
                         </h4>
-                        <p className="text-xs text-purple-600 font-bold">
-                          {friendTitle} • <span className="text-gray-400">{item.group_name || 'ทั่วไป'}</span>
+                        <p className={`text-xs font-bold ${rip ? 'text-amber-200' : 'text-purple-600'}`}>
+                          {friendTitle} • <span className={rip ? 'text-indigo-300' : 'text-gray-400'}>{item.group_name || 'ทั่วไป'}</span>
                         </p>
-                        <p className={`text-[11px] font-bold flex items-center gap-1 ${presence.online ? 'text-emerald-600' : 'text-gray-400'}`}>
+                        {rip && riTheme && (
+                          <div className="mt-1 flex items-center gap-2">
+                            <div className="w-24 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                              <div className={`h-full rounded-full bg-gradient-to-r ${riTheme.chip}`} style={{ width: `${Math.max(3, rip.totalPct)}%` }} />
+                            </div>
+                            <span className={`text-[10px] font-black ${riTheme.text}`}>
+                              ขั้น {rip.maxed ? RI_STAGES.length : rip.stage.index + 1}/{RI_STAGES.length} • {RI_STEP_LABEL[rip.stage.realm.step]}
+                            </span>
+                          </div>
+                        )}
+                        <p className={`text-[11px] font-bold flex items-center gap-1 ${presence.online ? (rip ? 'text-emerald-300' : 'text-emerald-600') : rip ? 'text-indigo-300' : 'text-gray-400'}`}>
                           <span className={`inline-block w-2 h-2 rounded-full ${presence.online ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300'}`} />
                           {presence.label}
                         </p>
@@ -2135,12 +2241,12 @@ export default function StudentDashboard() {
 
                       <div
                         tabIndex={isAdminViewer ? 0 : undefined}
-                        className={`group relative flex items-center gap-1.5 bg-white px-4 py-2 rounded-xl shadow-sm border border-gray-100 outline-none ${
-                          isAdminViewer ? 'cursor-help' : ''
-                        }`}
+                        className={`group relative flex items-center gap-1.5 bg-white px-4 py-2 rounded-xl shadow-sm border outline-none ${
+                          rip ? 'border-amber-300 ring-1 ring-amber-200' : 'border-gray-100'
+                        } ${isAdminViewer ? 'cursor-help' : ''}`}
                       >
                         <span className="text-base">✨</span>
-                        <span className="text-sm font-black text-indigo-600">{totalXp} XP</span>
+                        <span className={`text-sm font-black ${rip ? 'text-transparent bg-clip-text bg-gradient-to-r from-amber-500 to-purple-600' : 'text-indigo-600'}`}>{totalXp} XP</span>
 
                         {/* 📊 เฉพาะแอดมิน: เอาเมาส์ชี้ (หรือแตะบนมือถือ) เพื่อดูที่มาของ XP */}
                         {isAdminViewer && (
@@ -2268,7 +2374,9 @@ export default function StudentDashboard() {
             className="bg-white rounded-3xl p-5 max-w-lg w-full shadow-2xl border border-purple-200 max-h-[88vh] flex flex-col gap-3"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-gray-800">🗺️ เส้นทางบำเพ็ญ 100 เลเวล</h3>
+              <h3 className="text-base font-black text-gray-800">
+                {(levelsTab ?? (ri ? 'ri' : 'classic')) === 'ri' ? '🌌 เส้นทางฝืนลิขิตฟ้า ข้าขอเป็นเซียน' : '🗺️ เส้นทางบำเพ็ญ 100 เลเวล'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowLevels(false)}
@@ -2278,11 +2386,31 @@ export default function StudentDashboard() {
               </button>
             </div>
 
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-gray-100 p-1">
+              {([
+                ['classic', '🏯 สายเซียน Lv.1–100'],
+                ['ri', ri ? '🌌 ฝืนลิขิตฟ้า' : '🔒 ฝืนลิขิตฟ้า'],
+              ] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setLevelsTab(k)}
+                  className={`py-2 rounded-xl text-xs font-black transition cursor-pointer ${(levelsTab ?? (ri ? 'ri' : 'classic')) === k ? 'bg-white text-indigo-700 shadow' : 'text-gray-500 hover:text-gray-700'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {(levelsTab ?? (ri ? 'ri' : 'classic')) === 'ri' ? (
+              <RenegadePathPanel xp={currentXP} currentRowRef={currentLevelRowRef} />
+            ) : (
+            <>
             <div className="rounded-2xl bg-purple-50 border border-purple-200 px-4 py-3 text-xs font-bold text-purple-800">
               ตอนนี้คุณอยู่ Level {currentLevel} • สะสมแล้ว {currentXP} XP
               {currentLevel < MAX_TITLE_LEVEL
                 ? ` • อีก ${currentLevel * XP_PER_LEVEL - currentXP} XP จะเลื่อนเป็น Level ${currentLevel + 1}`
-                : ' • ถึงจุดสูงสุดแล้ว 👑'}
+                : ' • ถึงจุดสูงสุดแล้ว 👑 — ปลดล็อกสาย "ฝืนลิขิตฟ้า" ในแท็บด้านบน'}
             </div>
 
             <div className="overflow-y-auto pr-1 space-y-1.5">
@@ -2331,9 +2459,14 @@ export default function StudentDashboard() {
                 )
               })}
             </div>
+            </>
+            )}
           </div>
         </div>
       )}
+
+      {/* 🌌 เล่าเรื่องสาย "ฝืนลิขิตฟ้า": ปลดล็อกครั้งแรก / ทะลวงภพใหม่ */}
+      {riStory && <RenegadeStoryModal kind={riStory.kind} realmIndex={riStory.realmIndex} onClose={() => setRiStory(null)} />}
 
       {/* 📜 ประวัติการรับกล่องของขวัญ */}
       {showHistory && (
