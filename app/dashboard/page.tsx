@@ -1613,13 +1613,14 @@ export default function StudentDashboard() {
           </div>
         </div>
 
+        {/*
         <TeacherChatCard
           isAdmin={isAdmin}
           status={teacherStatus}
           onlineStudents={onlineStudentCount}
           unread={chatUnread}
           onOpen={() => router.push(isAdmin ? '/admin/chat' : '/chat')}
-        />
+        />  */}
 
         {/* ภารกิจพิเศษ */}
         <div
@@ -1639,7 +1640,7 @@ export default function StudentDashboard() {
                 </span>
                 <span className="text-xs text-rose-100 font-bold">รับ Coins & XP จัดเต็ม!</span>
               </div>
-              <h3 className="text-lg md:text-xl font-black mt-1">กระดานภารกิจพิเศษ & ของรางวัล</h3>
+              <h3 className="text-lg md:text-xl font-black mt-1">กระดานภารกิจพิเศษ</h3>
               <p className="text-xs text-rose-100">คลิกเพื่อดูโจทย์ท้าทายประจำวันและกวาดรางวัลพิเศษกันเถอะ!</p>
             </div>
           </div>
@@ -1678,8 +1679,10 @@ export default function StudentDashboard() {
             </div>
           </div>
         )}
-
+        
+        
         {/* เล่นเกมส์ รับของรางวัล */}
+        {/*
         <div
           onClick={() => router.push('/monster')}
           className="bg-gradient-to-r from-orange-500 via-amber-500 to-yellow-500 rounded-3xl p-6 text-white shadow-xl cursor-pointer hover:scale-[1.01] transition transform flex flex-col md:flex-row justify-between items-center gap-4 relative overflow-hidden"
@@ -1703,7 +1706,7 @@ export default function StudentDashboard() {
           <div className="px-6 py-3 bg-white text-orange-600 font-black text-xs rounded-2xl shadow-md hover:bg-orange-50 transition relative z-10 shrink-0">
             เข้าสู่สนามประลอง →
           </div>
-        </div>
+        </div>    */ }
 
         <GameInviteBanner
           invites={gameInvites}
