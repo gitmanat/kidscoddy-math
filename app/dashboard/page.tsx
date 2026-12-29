@@ -1267,7 +1267,8 @@ export default function StudentDashboard() {
                     </div>
 
                     <button
-                      onClick={() => router.push(`/practice/${set.id}`)}
+                      // 🔄 ชุดที่ทำได้เต็มแล้ว = โหมดทบทวน: เริ่มใหม่ด้วยคำตอบว่าง ไม่เพิ่ม XP/รางวัล และคะแนนเดิมไม่หาย
+                      onClick={() => router.push(isPerfect ? `/practice/${set.id}?review=1` : `/practice/${set.id}`)}
                       className={`relative z-10 w-full py-3.5 font-extrabold rounded-2xl shadow-lg transition transform active:scale-95 cursor-pointer text-center ${
                         isPerfect
                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white'

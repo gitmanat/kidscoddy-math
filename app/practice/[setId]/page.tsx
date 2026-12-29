@@ -24,6 +24,9 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
   // 🗺️ ทำภารกิจพิเศษ (มาจากแผนที่ภารกิจ หรือชุดนี้ผูกกับภารกิจ) -> จบ/ออกแล้วกลับไปแผนที่ภารกิจ ไม่ใช่แดชบอร์ด
   const [isQuestSet, setIsQuestSet] = useState(false)
   const fromParam = searchParams.get('from')
+  // 📖 โหมดทบทวน (?review=1): เริ่มทำใหม่ด้วยคำตอบว่าง ไม่ดึงคำตอบเดิมมาเติม และไม่บันทึกคะแนน/รางวัลซ้ำ
+  //    (ประวัติเดิมในฐานข้อมูลคงอยู่ ทำให้ XP/Coins รายข้อ คะแนนสูงสุด และดาว ไม่ถูกฟาร์มซ้ำ)
+  const isReview = searchParams.get('review') === '1'
   const backPath = fromParam === 'exam-prep' ? '/exam-prep' : fromParam === 'quests' || isQuestSet ? '/quests' : '/dashboard'
   const backNoun = backPath === '/exam-prep' ? 'แผนที่เตรียมสอบ ม.1' : backPath === '/quests' ? 'แผนที่ภารกิจ' : 'แดชบอร์ดหลัก'
 
@@ -168,7 +171,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
         .select('*')
         .eq('user_id', userId)
 
-      if (subData && subData.length > 0) {
+      if (!isReview && subData && subData.length > 0) {
         const ansMap: { [key: string]: string } = {}
         const resMap: { [key: string]: { isCorrect: boolean; checked: boolean; showSolution: boolean; hint?: string } } = {}
 
@@ -334,7 +337,7 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
       [probId]: { ...prev[probId], showSolution: !wasOpen },
     }))
 
-    if (wasOpen || !student) return // บันทึกเฉพาะตอนกด "เปิดดู"
+    if (wasOpen || !student || isReview) return // บันทึกเฉพาะตอนกด "เปิดดู" (โหมดทบทวนไม่แตะสถิติเดิม)
 
     try {
       const { data: row } = await supabase
@@ -514,11 +517,23 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
     if (isCorrect && !wasAlreadyCorrect && problems.length > 0 && problems.every((p) => newResults[p.id]?.isCorrect)) {
       try {
         await new Promise((r) => setTimeout(r, 1500))
-        await handleFinishMission({ results: newResults, student: latestStudent })
+        if (isReview) finishReview(newResults)
+        else await handleFinishMission({ results: newResults, student: latestStudent })
       } finally {
         setAdvancing(false)
       }
     }
+  }
+
+  // 📖 จบการทบทวน: แสดงสรุปเฉยๆ ไม่แตะ set_completions / ภารกิจ / XP (กันเก็บรางวัลซ้ำและกันคะแนนสูงสุดถูกทับ)
+  const finishReview = (res?: typeof results) => {
+    const r = res ?? results
+    const total = problems.length
+    const score = problems.filter((p) => r[p.id]?.isCorrect).length
+    const stars = score === total && total > 0 ? 3 : score >= total / 2 ? 2 : 1
+    setSummaryData({ score, total, stars, bonusMessage: '' })
+    setIsCompleted(true)
+    if (score > 0) confetti({ particleCount: 120, spread: 80, origin: { y: 0.6 } })
   }
 
   // กดปุ่มจบภารกิจและสรุปผล
@@ -748,8 +763,10 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
             </div>
 
             <div>
-              <h3 className="text-2xl font-black text-gray-800">ภารกิจสำเร็จแล้ว!</h3>
-              <p className="text-sm text-gray-500 mt-1">ยอดเยี่ยมมาก! บันทึกผลคะแนนเรียบร้อยแล้ว</p>
+              <h3 className="text-2xl font-black text-gray-800">{isReview ? 'ทบทวนเสร็จแล้ว!' : 'ภารกิจสำเร็จแล้ว!'}</h3>
+              <p className="text-sm text-gray-500 mt-1">
+                {isReview ? 'เก่งมาก! โหมดทบทวนไม่เพิ่ม XP/รางวัล และไม่กระทบคะแนนสูงสุดเดิมของคุณ' : 'ยอดเยี่ยมมาก! บันทึกผลคะแนนเรียบร้อยแล้ว'}
+              </p>
             </div>
 
             {/* กล่องโชว์คะแนนรอบนี้ */}
@@ -795,6 +812,12 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
           </span>
         </div>
       </header>
+
+      {isReview && (
+        <div className="bg-indigo-600 text-white text-center text-[11px] font-extrabold px-4 py-2">
+          📖 โหมดทบทวน — คำตอบถูกรีเซ็ตให้ทำใหม่ทั้งชุด • ไม่เพิ่ม XP/รางวัล • คะแนนสูงสุดเดิมของคุณไม่หาย
+        </div>
+      )}
 
       <main className="max-w-3xl mx-auto px-6 mt-6">
         {/* Question Navigator (แถบเลือกข้อด้านบน) */}
@@ -1188,11 +1211,11 @@ function PracticeContent({ params }: { params: Promise<{ setId: string }> }) {
                 </button>
               ) : (
                 <button
-                  onClick={() => handleFinishMission()}
+                  onClick={() => (isReview ? finishReview() : handleFinishMission())}
                   disabled={savingSummary}
                   className={`px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl shadow-lg transition cursor-pointer ${allCorrect ? 'animate-pulse' : ''}`}
                 >
-                  {savingSummary ? 'กำลังบันทึก...' : '🏁 จบภารกิจ & ดูสรุปผล!'}
+                  {savingSummary ? 'กำลังบันทึก...' : isReview ? '🏁 จบการทบทวน & ดูสรุปผล!' : '🏁 จบภารกิจ & ดูสรุปผล!'}
                 </button>
               )}
             </div>
