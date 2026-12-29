@@ -313,7 +313,16 @@ export default function SpecialQuestsPage() {
               {selectedStage.lock_reason ? (
                 <div className="w-full py-3 bg-gray-100 text-gray-500 text-xs font-extrabold rounded-2xl text-center border border-gray-200">🔒 {selectedStage.lock_reason}</div>
               ) : (myBestPercent[selected.id] ?? 0) >= 100 ? (
-                <div className="w-full py-3 bg-emerald-100 text-emerald-800 text-xs font-extrabold rounded-2xl text-center border border-emerald-200">✓ พิชิตด่านนี้เต็มแล้ว</div>
+                <div className="space-y-2">
+                  <div className="w-full py-3 bg-emerald-100 text-emerald-800 text-xs font-extrabold rounded-2xl text-center border border-emerald-200">✓ พิชิตด่านนี้เต็มแล้ว</div>
+                  <button
+                    onClick={() => router.push(`/practice/${selected.target_set_id}?from=quests&review=1`)}
+                    className="w-full py-3 bg-white hover:bg-red-50 text-red-700 text-sm font-black rounded-2xl border-2 border-red-200 transition active:scale-[0.98] cursor-pointer"
+                  >
+                    📖 ทบทวนภารกิจ (เริ่มใหม่ทั้งชุด)
+                  </button>
+                  <p className="text-[11px] font-bold text-gray-500 text-center">โหมดทบทวนจะรีเซ็ตคำตอบให้ทำใหม่ ไม่เพิ่ม XP/รางวัล และคะแนนสูงสุดเดิมของคุณไม่หาย</p>
+                </div>
               ) : (
                 <button
                   onClick={() => router.push(`/practice/${selected.target_set_id}?from=quests`)}
