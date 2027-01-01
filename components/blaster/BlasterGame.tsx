@@ -49,7 +49,7 @@ const HUD0: Hud = { phase: 'ready', paused: false, waveNo: 0, shield: 3, combo: 
 const SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26]
 
 /* ───────── แป้นพิมพ์บนจอ (มีสีตามนิ้ว) ───────── */
-function KeyboardGuide({ keys, newKeys, active, guide, last }: { keys: string[]; newKeys: string[]; active: string[]; guide: GuideMode; last: Hud['lastKey'] }) {
+export function KeyboardGuide({ keys, newKeys, active, guide, last }: { keys: string[]; newKeys: string[]; active: string[]; guide: GuideMode; last: Hud['lastKey'] }) {
   if (guide === 'off') return null
   return (
     <div className="flex flex-col items-center gap-1" aria-hidden>

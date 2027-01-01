@@ -6,6 +6,8 @@
 export type Kind = 'vertex' | 'edge' | 'face' | 'cell'
 export type GuideMode = 'full' | 'dim' | 'off'
 
+
+
 export const KIND_TH: Record<Kind, string> = { vertex: 'จุดยอด', edge: 'สัน', face: 'หน้า', cell: 'ช่อง' }
 export const KIND_UNIT: Record<Kind, string> = { vertex: 'จุด', edge: 'เส้น', face: 'หน้า', cell: 'ช่อง' }
 export const KIND_HINT: Record<Kind, string> = {
@@ -464,4 +466,6 @@ export interface SortieStats {
   codex: string[]
   practice: boolean
   guide: GuideMode
+  rank?: 'S' | 'A' | 'B' | 'C'
+  streak_max?: number
 }
