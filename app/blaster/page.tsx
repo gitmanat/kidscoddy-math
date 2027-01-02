@@ -15,12 +15,15 @@ import { CoinIcon } from '@/components/CoinIcon'
 import AdventureMap from '@/components/AdventureMap'
 import { CountUp, RaceStyles, ResultConfetti } from '@/components/MonsterRace'
 import { FINGER_COLOR, FINGER_TH, KEY_FINGER, SECTORS, codexText, type GuideMode, type SortieStats } from '@/lib/blaster/content'
+import { loadSave, storeSave } from '@/components/blaster/corridor/config'
 import { THAI_SECTORS, THAI_WORDS } from '@/lib/blaster/thai-sectors'
 
 const BlasterGame = dynamic(() => import('@/components/blaster/BlasterGame'), { ssr: false })
 const CorridorGame = dynamic(() => import('@/components/blaster/CorridorGame'), { ssr: false })
 
 const VocabAcademy = dynamic(() => import('@/components/blaster/VocabAcademy'), { ssr: false })
+const VocabEndless = dynamic(() => import('@/components/blaster/VocabEndless'), { ssr: false })
+const VocabImport = dynamic(() => import('@/components/blaster/VocabImport'), { ssr: false })
 const ThaiGame = dynamic(() => import('@/components/blaster/CorridorGame'), { ssr: false })
 
 type View = 'hub' | 'play' | 'result'
@@ -45,6 +48,9 @@ export default function BlasterPage() {
   const [adminMsg, setAdminMsg] = useState('')
   const [track, setTrack] = useState<'academy' | 'thai' | 'vocab'>('thai')
   const [gun, setGun] = useState(0)
+  const [reload, setReload] = useState(false)
+  const [after, setAfter] = useState(false)
+  useEffect(() => { try { setReload(loadSave().reload); setAfter(localStorage.getItem('vocab-reveal') === 'after') } catch {} }, [view])
   useEffect(() => { setGun(Number(localStorage.getItem('corridor-gun') || 0)) }, [])
 
   const isAdmin = student?.role === 'admin'
@@ -376,6 +382,8 @@ export default function BlasterPage() {
         {track === 'academy' && <p className="text-center text-[11px] font-bold text-cyan-200">เริ่มจากศูนย์: ฝึกวางนิ้วและพิมพ์ทีละปุ่ม ไม่มีคณิตศาสตร์ • ผ่านบทไหน ปลดล็อกด่านคณิตที่ใช้ปุ่มนั้น</p>}
         <div className="flex flex-wrap gap-2 justify-center items-center text-xs font-bold text-white">
           🔫 ปืน {[0, 1, 2].map((i) => <button key={i} type="button" onClick={() => { localStorage.setItem('corridor-gun', String(i)); setGun(i) }} className={`px-3 py-1 rounded border-2 cursor-pointer ${gun === i ? 'border-cyan-300 bg-cyan-900' : 'border-slate-600'}`}>{i + 1}</button>)}
+          <button type="button" aria-pressed={reload} onClick={() => { const s = loadSave(); s.reload = !s.reload; storeSave(s); setReload(s.reload) }} className="px-3 py-1 rounded border-2 border-slate-600 cursor-pointer">🔋 เติมกระสุน: {reload ? 'เปิด' : 'ปิด'}</button>
+          <button type="button" onClick={() => { localStorage.setItem('vocab-reveal', after ? 'under' : 'after'); setAfter(!after) }} className="px-3 py-1 rounded border-2 border-slate-600 cursor-pointer">💬 คำแปล: {after ? 'เฉลยหลังยิง' : 'แสดงใต้คำ'}</button>
           {isAdmin && <button type="button" className="px-3 py-1 rounded border-2 border-amber-400 cursor-pointer" onClick={async () => {
             if (!student) return
             let bad = 0
@@ -383,6 +391,8 @@ export default function BlasterPage() {
             setAdminMsg(bad ? `ตั้งไม่สำเร็จ ${bad} ด่าน` : 'ตั้งรางวัลทุกด่านเป็น 100/100 แล้ว'); loadHub(student.id)
           }}>Admin: ทุกด่าน 100/100</button>}
         </div>
+        {track === 'vocab' && isAdmin && student && <VocabImport adminId={student.id} />}
+        {track === 'vocab' && <VocabEndless userId={student?.id} prefs={prefs} />}
         {track === 'vocab' ? (
           <VocabAcademy userId={student?.id} prefs={prefs} />
         ) : loading ? (

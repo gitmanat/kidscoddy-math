@@ -12,6 +12,7 @@ import { createBoss } from './corridor/boss'
 import { createPost } from './corridor/post'
 import { createWeapons } from './corridor/weapons'
 import { createWorld } from './corridor/world'
+import { spaceStation } from './corridor/space-station'
 import { HUD0, RANKS, ROOMS, SKINS, daily, loadSave, storeSave, today } from './corridor/config'
 import { translate } from './corridor/dict'
 import { createRobotFactory } from './corridor/enemies'
@@ -76,6 +77,7 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
       if (dead) return
       window.addEventListener('resize', fit)
       const { mat, glow, box, texCache, ribM, L, legGroups, H, fwd, P, doors, dust, dustGeo, dustMat, shaftGroup, shaftMat } = createWorld({ THREE, scene, renderer, cfg })
+      if ((cfg as any).outdoor) spaceStation(THREE, scene, { legGroups, L, theme: (cfg as any).theme })
       const rig = new THREE.Group(), arena = new THREE.Group()
       scene.add(rig, arena)
       rig.add(cam)
@@ -263,12 +265,26 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
             const s = document.createElement('span')
             s.textContent = pr.current.recall && i > 0 && i >= b.pos && !(b.hint && i === b.pos) ? '•' : c
             s.className = i < b.pos ? 'text-emerald-400' : on && i === b.pos ? 'bg-amber-300 text-slate-900 rounded px-1' : 'text-white'
+          // ช่องว่างใน flex จะหดเหลือ 0 จึงกำหนดความกว้างเอง และโชว์ ␣ เมื่อถึงตาต้องกด Space
+          if (c === ' ') { s.textContent = on && i === b.pos ? '␣' : ''; s.className += ' inline-block min-w-[0.6em] text-center' }
             return s
           }))
         }
-        const v = pr.current.vocab?.find((w) => w.en === S.target?.text)
+        const dict: { en: string; th: string }[] = [...(pr.current.vocab ?? []), ...((pr.current as any).bossLines ?? [])]
+        const v = dict.find((w) => w.en === S.target?.text)
+        // ด่านตลุยศัพท์: คำแปลอยู่ใต้คำเป้าหมาย ไม่ใช้กรอบมุมบนซ้าย
+        const inline = !!(cfg as any).outdoor
+        if (inline && v && S.target && !(pr.current as any).revealAfter) {
+          const t = document.createElement('span')
+          t.textContent = v.th
+          t.className = 'absolute left-1/2 top-full -translate-x-1/2 mt-1 px-2 rounded-md bg-slate-950/90 text-xl font-bold normal-case text-amber-200 whitespace-nowrap'
+          S.target.label.appendChild(t)
+        }
         const found = pr.current.thai ? [] : v ? [{ en: pr.current.recall ? '?' : v.en, th: v.th }] : S.target ? translate(S.target.text, S.target.type === 3) : []
-        if (found.length) patch({ words: found })
+        // ด่านตลุยศัพท์: กรอบซ้ายบนแสดงคำล่าสุดที่ยิงล้ม + คำที่กำลังพิมพ์ ตลอดเวลา
+        const last = inline ? (S as any).last : null
+        const panel = last && !found.some((w: any) => w.en === last.en) ? [last, ...found] : found
+        if (panel.length) patch({ words: panel })
         patch({ next: S.target && (!pr.current.recall || S.target.pos === 0 || S.target.hint) ? S.target.text[S.target.pos] : '' })
       }
       const isBoss = () => S.stage === stages.length
@@ -280,14 +296,17 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         /* ★ FIX: ล้าง laser ก่อนเปลี่ยนห้อง */
         clearLasers()
         if (i === stages.length) for (let k = 0; k < 6; k++) setTimeout(() => !dead && beep(700, 0.35, 'sawtooth', 0.05), k * 450)
-        patch({ words: [], phase: 'walk', stage: i, done: 0, total: i === stages.length ? 4 : stages[i].count, next: '', toast: '' })
+        patch({ ...((cfg as any).outdoor ? {} : { words: [] }), phase: 'walk', stage: i, done: 0, total: i === stages.length ? 4 : stages[i].count, next: '', toast: '' })
       }
       /* โหมดคำศัพท์: เวียนคำให้ครบทุกคำก่อนซ้ำ */
       const queue = [...(pr.current.vocab ?? [])].sort(() => Math.random() - 0.5)
       let turn = 0
       const vocabWord = () => queue[turn++ % queue.length].en
       const pickWord = (f: () => string) => (queue.length ? f() : adaptive.pick(f))
+      const lines: { en: string; th: string }[] = (pr.current as any).bossLines ?? []
+      let line = 0
       const bossWord = () => {
+        if (lines.length) return lines[line++ % lines.length].en
         if (queue.length) return vocabWord()
         const words = wordsFor(cfg.keys, 4, 6)
         const pick = () => words[Math.floor(Math.random() * words.length)]
@@ -441,7 +460,7 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         const out: SortieStats = {
           hits: S.hits, wave_hits: S.hits, concept: 0, typo: S.typo, miss: S.miss, pred_total: 0, pred_correct: 0,
           waves_total: stages.length, waves_cleared: Math.min(S.cleared, stages.length), shield_left: Math.ceil(S.hp / 5), duration_ms: Math.round(S.play * 1000),
-          max_combo: S.max, key_stats: S.keys, codex, practice: pr.current.practice, guide: pr.current.guide,
+          max_combo: S.max, ...({ missed_words: Array.from(S.missed) } as any), key_stats: S.keys, codex, practice: pr.current.practice, guide: pr.current.guide,
         }
         const acc = Math.round((S.hits / Math.max(1, S.hits + S.typo)) * 100)
         let rank = failed ? 'C' : acc >= 96 && S.miss === 0 && S.hp >= 12 ? 'S' : acc >= 90 && S.miss <= 2 ? 'A' : acc >= 80 ? 'B' : 'C'
@@ -660,6 +679,33 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         const doneWord = b.pos >= b.text.length
         const isKill = doneWord && !(b.type === 3 && S.done < 3)
         shoot(b.g.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3((Math.random() - 0.5) * 0.2, AIM[b.type], 0)), side, isKill)
+        // ยิงล้มแล้วเด้งคำแปลย้ำตรงจุดเดิม แล้วลอยจางหาย
+        const meaning = doneWord && (cfg as any).outdoor ? [...(pr.current.vocab ?? []), ...((pr.current as any).bossLines ?? [])].find((w: any) => w.en === b.text) : null
+        const host = b.label.parentElement
+        if (meaning && host) {
+          const r = b.label.getBoundingClientRect(), h = host.getBoundingClientRect()
+          const f = document.createElement('div')
+          f.textContent = `${meaning.en} = ${meaning.th}`
+          f.className = 'absolute z-10 pointer-events-none px-3 py-1 rounded-lg bg-emerald-950/90 border border-emerald-400 text-2xl font-black text-emerald-200 whitespace-nowrap'
+          f.style.left = `${r.left - h.left + r.width / 2}px`
+          f.style.top = `${r.top - h.top}px`
+          host.appendChild(f)
+          // คำแปลหล่นลงพื้น เด้งหนึ่งที ค้างไว้แล้วจางหาย
+          const dy = pr.current.reduceMotion ? 0 : Math.max(0, h.height * 0.82 - (r.top - h.top))
+          const at = (y: number, x = 0) => `translate(calc(-50% + ${x}px), ${y}px)`
+          f.animate([
+            { transform: at(0), opacity: 1, easing: 'cubic-bezier(.5,0,1,1)' },
+            { transform: at(dy), opacity: 1, offset: 0.25, easing: 'ease-out' },
+            { transform: at(dy * 0.93), opacity: 1, offset: 0.32, easing: 'ease-in' },
+            { transform: at(dy), opacity: 1, offset: 0.39 },
+            { transform: at(dy), opacity: 1, offset: 0.85 },
+            { transform: at(dy), opacity: 0 },
+          ], { duration: 2200 }).onfinish = () => f.remove()
+          // จำคำล่าสุดไว้มุมบนซ้าย เผื่อมองไม่ทัน
+          const done = { en: meaning.en, th: meaning.th }
+          ;(S as any).last = done
+          patch({ words: [done] })
+        }
         beep(side ? 880 : 660, 0.09, 'square', 0.025)
         blast(0.18, 6000, 250, 0.16, side ? 0.35 : -0.35)
         if (S.combo % 20 === 0) {
@@ -727,6 +773,8 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         if (S.phase === 'end') { if (e.code === 'Enter') leave(); return }
         if (e.code === 'Escape' || (S.paused && e.code === 'Enter')) { S.paused = !S.paused; patch({ paused: S.paused }); return }
         if (S.paused) { if (e.code === 'KeyQ') pr.current.onExit(); return }
+        // เว้นวรรคในก้อนคำ: ถ้าตัวถัดไปคือช่องว่าง Space = พิมพ์ ไม่ใช่เติมกระสุน
+        if (e.code === 'Space' && S.phase === 'fight' && S.target?.text[S.target.pos] === ' ') { type(' '); return }
         if (e.code === 'Space' && (S.phase === 'fight' || S.phase === 'walk')) { startReload(); return }
         const k = pr.current.thai ? TH[e.code]?.[e.shiftKey ? 1 : 0] : CODE2KEY[e.code]
         if (k && S.phase === 'fight') type(k)
@@ -734,6 +782,7 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
       const onBlur = () => { if (S.phase === 'walk' || S.phase === 'fight') { S.paused = true; patch({ paused: true }) } }
       window.addEventListener('keydown', onKey)
       window.addEventListener('blur', onBlur)
+      if ((pr.current as any).auto) { audio.start(); enterStage(0) }
 
       const update = (dt: number) => {
         S.t += dt
