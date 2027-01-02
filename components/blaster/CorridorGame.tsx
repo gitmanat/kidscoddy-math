@@ -12,10 +12,24 @@ import { createBoss } from './corridor/boss'
 import { createPost } from './corridor/post'
 import { createWeapons } from './corridor/weapons'
 import { createWorld } from './corridor/world'
+import { createComboFx, tierOf, TIER_COLOR } from './corridor/combo-fx'
+import { sfx } from './corridor/jump-sfx'
+import { createEmergency } from './corridor/emergency'
+import { createJump } from './corridor/jump'
+import { setupMath } from './corridor/math-cards'
 import { spaceStation } from './corridor/space-station'
 import { HUD0, RANKS, ROOMS, SKINS, daily, loadSave, storeSave, today } from './corridor/config'
 import { translate } from './corridor/dict'
 import { createRobotFactory } from './corridor/enemies'
+
+/* ความเร็วเดินเปลี่ยนด่าน (หน่วย/วินาที) และเวลาเลี้ยว (วินาที) */
+const WALK_SPEED = 3.8
+const TURN_RADIUS = 5 // เริ่มโค้งก่อนถึงมุมกี่หน่วย
+/** เดินสม่ำเสมอ เร่งและผ่อนเฉพาะช่วงต้นและปลาย */
+const cruise = (t: number) => {
+  const x = Math.min(1, Math.max(0, t)), r = 0.12
+  return (x < r ? (x * x) / (2 * r) : x > 1 - r ? 1 - r - ((1 - x) * (1 - x)) / (2 * r) : x - r / 2) / (1 - r)
+}
 
 export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: string; th: string }[]; recall?: boolean; onMissed?: (words: string[]) => void; thai?: boolean }) {
   const cfg = props.sector
@@ -78,6 +92,20 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
       window.addEventListener('resize', fit)
       const { mat, glow, box, texCache, ribM, L, legGroups, H, fwd, P, doors, dust, dustGeo, dustMat, shaftGroup, shaftMat } = createWorld({ THREE, scene, renderer, cfg })
       if ((cfg as any).outdoor) spaceStation(THREE, scene, { legGroups, L, theme: (cfg as any).theme })
+      const math = setupMath(THREE, renderer.domElement.parentElement, { legGroups, L, cfg })
+      const comboFx = createComboFx(renderer.domElement, () => !!pr.current.reduceMotion)
+      const emergency = createEmergency(renderer.domElement, {
+        sound: () => !!pr.current.sound, calm: () => !!pr.current.reduceMotion,
+        off: (cfg as any).theme === undefined && (cfg.no <= 6 || (cfg.no >= 300 && cfg.no < 306)), // บทพิมพ์ 6 บทแรกให้นิ่งไว้
+        shake: () => { S.shake = 0.6 },
+        onSurvive: () => { S.score += 150; beep(990, 0.2, 'square', 0.04) },
+      })
+      const jump = createJump(THREE, scene, renderer.domElement.parentElement, {
+        P, H, L, doors, radius: TURN_RADIUS,
+        sound: () => !!pr.current.sound,
+        onBreak: () => { S.shake = 0.7 },
+        onBonus: () => { S.score += 200; beep(1200, 0.15, 'square', 0.04) },
+      })
       const rig = new THREE.Group(), arena = new THREE.Group()
       scene.add(rig, arena)
       rig.add(cam)
@@ -289,13 +317,15 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
       }
       const isBoss = () => S.stage === stages.length
       const enterStage = (i: number) => {
-        S.stage = i; S.spawned = 0; S.done = 0; S.from.copy(rig.position); S.walkT = i ? Math.max(2.5, rig.position.distanceTo(P[i]) / 8.5) : 0
-        S.walk = i ? S.walkT + 0.75 : 2.5; S.speed = 0; S.phase = 'walk'
+        S.stage = i; S.spawned = 0; S.done = 0; S.from.copy(rig.position); S.walkT = i ? Math.max(2.5, (rig.position.distanceTo(P[i]) + 0.62 * TURN_RADIUS) / WALK_SPEED) : 0
+        S.walk = i ? S.walkT + 0.3 : 2.5; S.speed = 0; S.phase = 'walk'
         S.target = null
         clearBullets()
         /* ★ FIX: ล้าง laser ก่อนเปลี่ยนห้อง */
         clearLasers()
         if (i === stages.length) for (let k = 0; k < 6; k++) setTimeout(() => !dead && beep(700, 0.35, 'sawtooth', 0.05), k * 450)
+        if (jump.wants(i) && !pr.current.reduceMotion) S.walk = jump.start(i, S.from)
+        else math.show()
         patch({ ...((cfg as any).outdoor ? {} : { words: [] }), phase: 'walk', stage: i, done: 0, total: i === stages.length ? 4 : stages[i].count, next: '', toast: '' })
       }
       /* โหมดคำศัพท์: เวียนคำให้ครบทุกคำก่อนซ้ำ */
@@ -422,7 +452,9 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         S.recoil[side] = 1
         S.recoilV[side] = 18
         flash.intensity = 16
-        const color = SKINS[save.skin].c[side]
+        const tier = tierOf(S.combo)
+        const color = tier ? TIER_COLOR[tier] : SKINS[save.skin].c[side]
+        if (tier && pr.current.sound) sfx.heavy(tier)
         S.punch = Math.max(S.punch, kill ? 1 : 0.45)
         muzzleFlashes[side].mat.color.setHex(color)
         flash.color.setHex(color)
@@ -436,7 +468,7 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         mf.mat.opacity = 1
         const from = guns[side].localToWorld(mPos.clone())
         const dir = to.clone().sub(from)
-        const beam = new THREE.Mesh(new THREE.CylinderGeometry([0.018, 0.04, 0.01][S.stage % 3], 0.018, dir.length(), 6), glow(color))
+        const beam = new THREE.Mesh(new THREE.CylinderGeometry([0.018, 0.04, 0.01][S.stage % 3] * (1 + tier * 0.7), 0.018 * (1 + tier * 0.7), dir.length(), 6), glow(color))
         beam.position.copy(from).addScaledVector(dir, 0.5)
         beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize())
         scene.add(beam)
@@ -460,7 +492,7 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         const out: SortieStats = {
           hits: S.hits, wave_hits: S.hits, concept: 0, typo: S.typo, miss: S.miss, pred_total: 0, pred_correct: 0,
           waves_total: stages.length, waves_cleared: Math.min(S.cleared, stages.length), shield_left: Math.ceil(S.hp / 5), duration_ms: Math.round(S.play * 1000),
-          max_combo: S.max, ...({ missed_words: Array.from(S.missed) } as any), key_stats: S.keys, codex, practice: pr.current.practice, guide: pr.current.guide,
+          max_combo: S.max, ...({ missed_words: Array.from(S.missed), swept_words: (S as any).swept ?? [] } as any), key_stats: S.keys, codex, practice: pr.current.practice, guide: pr.current.guide,
         }
         const acc = Math.round((S.hits / Math.max(1, S.hits + S.typo)) * 100)
         let rank = failed ? 'C' : acc >= 96 && S.miss === 0 && S.hp >= 12 ? 'S' : acc >= 90 && S.miss <= 2 ? 'A' : acc >= 80 ? 'B' : 'C'
@@ -520,7 +552,9 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         at.y += AIM[b.type]
         emit(at, fireM, 5, b.type === 3 ? 0.6 : 0.3, 1.6, 0.4, 0, true, 3)
         emit(at, smokeM, 5, 0.25, 1, 1.1, -0.8, true, 1.2)
-        emit(at, sparkM, 24, 0.045, 9, 0.6, 10)
+        const big = tierOf(S.combo) >= 2
+        emit(at, sparkM, big ? 60 : 24, big ? 0.07 : 0.045, big ? 13 : 9, 0.6, 10)
+        if (big) emit(at, fireM, 8, 0.6, 2.4, 0.5, 0, true, 3)
         S.shake = Math.max(S.shake, b.type === 3 ? 0.6 : 0.2)
       }
       /* ★ FIX: dropShot ล้าง laser ด้วย */
@@ -722,6 +756,16 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         shootDown()
 
         const isCrit = S.combo > 0 && S.combo % 10 === 0
+        // คอมโบครบ 50: คลื่นพลังกวาดหุ่นธรรมดาตัวอื่น (คำที่ถูกกวาดไม่นับว่าพิมพ์ได้)
+        if (S.combo > 0 && S.combo % 50 === 0) {
+          comboFx.wave()
+          popup('POWER WAVE!', '#fff275')
+          S.bots.filter((x) => x !== b && x.type !== 3).forEach((x) => {
+            const st = S as any
+            ;(st.swept ??= []).push(x.text)
+            explode(x); remove(x, false); S.done++; S.score += 50
+          })
+        }
         spawnDmgNum(
           b.g.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, AIM[b.type] + 0.4, 0)),
           isCrit ? 'CRIT!' : `+${pts}`,
@@ -775,6 +819,7 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         if (S.paused) { if (e.code === 'KeyQ') pr.current.onExit(); return }
         // เว้นวรรคในก้อนคำ: ถ้าตัวถัดไปคือช่องว่าง Space = พิมพ์ ไม่ใช่เติมกระสุน
         if (e.code === 'Space' && S.phase === 'fight' && S.target?.text[S.target.pos] === ' ') { type(' '); return }
+        if (S.phase === 'walk' && jump.key(e.code)) { e.preventDefault(); return }
         if (e.code === 'Space' && (S.phase === 'fight' || S.phase === 'walk')) { startReload(); return }
         const k = pr.current.thai ? TH[e.code]?.[e.shiftKey ? 1 : 0] : CODE2KEY[e.code]
         if (k && S.phase === 'fight') type(k)
@@ -786,6 +831,8 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
 
       const update = (dt: number) => {
         S.t += dt
+        comboFx.update(S.combo)
+        emergency.update(dt, S.phase === 'fight', S.stage, S.target?.label)
         S.dark = Math.max(0, S.dark - dt)
 
         if (S.hitStop > 0) {
@@ -844,23 +891,35 @@ export default function CorridorGame(props: BlasterGameProps & { vocab?: { en: s
         const walking = (S.phase === 'walk' && S.stage > 0) || S.speed > 0.2
         if (walking) {
           const before = S.gait
-          S.gait += dt * (S.phase === 'walk' ? 1.8 : 1.2)
+          S.gait += dt * (S.phase === 'walk' ? 1.4 : 1.2)
           if (Math.floor(before * 1.6) !== Math.floor(S.gait * 1.6)) beep(90, 0.09, 'triangle', 0.07)
         }
         for (const l of legGroups) l.g.visible = Math.abs(l.i - S.stage) <= 1
         if (S.phase === 'walk') {
           S.walk -= dt
-          if (S.stage > 0) {
-            const i = S.stage, elapsed = S.walkT + 0.75 - S.walk
+          if (jump.active) S.walk = jump.update(S.walk, rig, dt)
+          else if (S.stage > 0) {
+            const i = S.stage, elapsed = S.walkT + 0.3 - S.walk
             const ease = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c) }
-            rig.position.lerpVectors(S.from, P[i], ease(elapsed / S.walkT))
-            let turn = ease((elapsed - S.walkT + 0.35) / 1.1)
-            if (pr.current.reduceMotion && elapsed > S.walkT) { if (rig.rotation.y !== H[i]) S.dark = 0.9; turn = 1 }
+            // เดินตรง แล้วโค้งตัดมุม ไปจบในทางเดินใหม่ ไม่ต้องเดินไปชนผนัง
+            const dir = (a: number) => new THREE.Vector3(-Math.sin(a), 0, -Math.cos(a))
+            const a = P[i].clone().addScaledVector(dir(H[i - 1]), -TURN_RADIUS)
+            const end = P[i].clone().addScaledVector(dir(H[i]), TURN_RADIUS)
+            const straight = S.from.distanceTo(P[i]) - TURN_RADIUS, arc = 1.62 * TURN_RADIUS
+            const gone = cruise(elapsed / S.walkT) * (straight + arc)
+            if (gone < straight) rig.position.lerpVectors(S.from, a, gone / straight)
+            else {
+              const t = Math.min(1, (gone - straight) / arc), u = 1 - t
+              rig.position.copy(a).multiplyScalar(u * u).addScaledVector(P[i], 2 * u * t).addScaledVector(end, t * t)
+            }
+            let turn = ease((gone - straight + 1.5) / (arc + 1.5))
+            if (pr.current.reduceMotion) { if (gone > straight && rig.rotation.y !== H[i]) S.dark = 0.9; turn = gone > straight ? 1 : 0 }
             rig.rotation.y = H[i - 1] + (H[i] - H[i - 1]) * turn
             const far = rig.position.distanceTo(P[i - 1])
             for (const d of doors) if (d.leg === i - 1) d.d.position.x = d.side * (1.5 + 3 * Math.max(0, Math.min(1, (far - (L - 14)) / 6)))
           }
           if (S.walk <= 0) {
+            jump.end(rig)
             arena.position.copy(rig.position); arena.rotation.y = rig.rotation.y
             S.phase = 'fight'; S.next = S.t; patch({ phase: 'fight' })
           }

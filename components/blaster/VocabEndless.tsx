@@ -36,7 +36,7 @@ export default function VocabEndless({ userId, prefs }: { userId?: string; prefs
     <Game key={run.n} auto={run.n > 1} sector={{ ...YARD, theme: run.n - 1, title: `ตลุยศัพท์: ${ZONES[(run.n - 1) % 4]} • รอบ ${run.n}` }} vocab={run.words} bossLines={run.boss} revealAfter={localStorage.getItem('vocab-reveal') === 'after'} practice={prefs.practice} guide="off" sound={prefs.sound} reduceMotion={prefs.reduceMotion}
       onExit={() => setRun(null)}
       onFinish={async (stats: any, failed: boolean) => {
-        if (!failed) await supabase.rpc('vocab_report', { p_user_id: userId, p_words: run.words.map((w) => w.en), p_missed: stats.missed_words ?? [] })
+        if (!failed) await supabase.rpc('vocab_report', { p_user_id: userId, p_words: run.words.map((w) => w.en).filter((w) => !stats.swept_words?.includes(w)), p_missed: stats.missed_words ?? [] })
         if (failed) { setRun(null); setMsg('เกราะหมด กดเล่นใหม่ได้เลย') } else load(run.n + 1)
       }} />
   )
